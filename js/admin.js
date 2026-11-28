@@ -1,4 +1,5 @@
 import {
+  adminAdjustLoyalty,
   adminCreateBarber,
   adminCreateBlock,
   adminCreateBooking,
@@ -286,17 +287,39 @@ function renderAgendaTab(container) {
     });
   });
 
+  const formatLoyaltyToast = (res, baseMsg) => {
+    const acc = res?.loyaltyAccount;
+    if (!acc) return baseMsg;
+    if (acc.stamps === 0 && acc.completedCycles > 0) {
+      return `${baseMsg} · ¡Ciclo 10/10 completado! Tarjeta Dual reiniciada a 0/10.`;
+    }
+    return `${baseMsg} · Tarjeta Dual: ${acc.stamps}/10 sellos.`;
+  };
+
   // Acciones rápidas sobre cada turno
+  container.querySelectorAll('[data-checkout-free]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.checkoutFree;
+      const res = await adminUpdateBooking(id, {
+        status: 'completed',
+        paymentMethod: 'tarjeta_dual',
+        finalAmount: 0,
+      });
+      showToast(formatLoyaltyToast(res, '10° corte GRATIS canjeado ($0)'), 'success');
+      await refreshState();
+    });
+  });
+
   container.querySelectorAll('[data-checkout-cash]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.checkoutCash;
       const amount = Number(btn.dataset.amount);
-      await adminUpdateBooking(id, {
+      const res = await adminUpdateBooking(id, {
         status: 'completed',
         paymentMethod: 'efectivo',
         finalAmount: amount,
       });
-      showToast(`Cobro en efectivo registrado (${formatARS(amount)}).`, 'success');
+      showToast(formatLoyaltyToast(res, `Cobro en efectivo registrado (${formatARS(amount)})`), 'success');
       await refreshState();
     });
   });
@@ -305,12 +328,12 @@ function renderAgendaTab(container) {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.checkoutDigital;
       const amount = Number(btn.dataset.amount);
-      await adminUpdateBooking(id, {
+      const res = await adminUpdateBooking(id, {
         status: 'completed',
         paymentMethod: 'transferencia',
         finalAmount: amount,
       });
-      showToast(`Cobro digital registrado (${formatARS(amount)}).`, 'success');
+      showToast(formatLoyaltyToast(res, `Cobro digital registrado (${formatARS(amount)})`), 'success');
       await refreshState();
     });
   });
@@ -364,6 +387,55 @@ function renderAgendaRow(bk, settings) {
   )} a las ${bk.time} hs con ${bk.barberName} (${bk.serviceName}). ¡Te esperamos!`;
   const waLink = bk.clientPhone ? buildWhatsAppUrl(bk.clientPhone, waMsg) : '';
   const cashAmount = bk.cashPrice ?? calcCashPrice(bk.price, settings.cashDiscountPercent, true);
+  const halfAmount = bk.effectivePrice ?? Math.round(Number(bk.price || 0) * 0.5);
+
+  let priceMetaHtml = ` · Lista ${formatARS(bk.price)} / Efvo ${formatARS(cashAmount)}`;
+  if (bk.status === 'completed') {
+    const methodLabel = bk.paymentMethod === 'tarjeta_dual' ? 'Tarjeta Dual · Gratis' : bk.paymentMethod || 'local';
+    priceMetaHtml = ` · <span style="color: var(--accent)">Cobrado ${formatARS(
+      bk.finalAmount ?? bk.price
+    )} (${esc(methodLabel)})</span>`;
+  } else if (bk.loyaltyBenefit === 'free') {
+    priceMetaHtml = ` · <span style="color: var(--accent)"><strong>10° corte GRATIS ($0)</strong></span>`;
+  } else if (bk.loyaltyBenefit === 'half_off') {
+    priceMetaHtml = ` · <span style="color: var(--accent)"><strong>5° corte 50% OFF: ${formatARS(
+      halfAmount
+    )}</strong> (no acum. efvo.)</span>`;
+  }
+
+  let checkoutButtonsHtml = `
+    <button type="button" class="btn btn--accent btn--sm" data-checkout-cash="${esc(
+      bk.id
+    )}" data-amount="${cashAmount}">
+      Cobrar Efvo (${formatARS(cashAmount)})
+    </button>
+    <button type="button" class="btn btn--outline-light btn--sm" data-checkout-digital="${esc(
+      bk.id
+    )}" data-amount="${bk.price}">
+      Transf/Tarj (${formatARS(bk.price)})
+    </button>
+  `;
+
+  if (bk.loyaltyBenefit === 'free') {
+    checkoutButtonsHtml = `
+      <button type="button" class="btn btn--accent btn--sm" data-checkout-free="${esc(bk.id)}">
+        Canjear 10° corte ($0)
+      </button>
+    `;
+  } else if (bk.loyaltyBenefit === 'half_off') {
+    checkoutButtonsHtml = `
+      <button type="button" class="btn btn--accent btn--sm" data-checkout-cash="${esc(
+        bk.id
+      )}" data-amount="${halfAmount}">
+        50% OFF Efvo (${formatARS(halfAmount)})
+      </button>
+      <button type="button" class="btn btn--outline-light btn--sm" data-checkout-digital="${esc(
+        bk.id
+      )}" data-amount="${halfAmount}">
+        50% OFF Transf/Tarj (${formatARS(halfAmount)})
+      </button>
+    `;
+  }
 
   return `
     <div class="agenda-item">
@@ -376,10 +448,16 @@ function renderAgendaRow(bk, settings) {
         <div class="agenda-item__client">
           <span>${esc(bk.clientName)}</span>
           <span class="status-pill status-pill--${esc(bk.status)}">${esc(statusLabel(bk.status))}</span>
+          ${bk.loyaltyLabel ? `<span class="loyalty-badge-pill">${esc(bk.loyaltyLabel)}</span>` : ''}
           <span style="font-size: 0.76rem; color: var(--ink-light-muted)" class="tabular-nums">${esc(bk.code)}</span>
           ${
             bk.reminderSentAt
               ? `<span style="font-size: 0.72rem; color: var(--status-success)">✓ Recordatorio enviado</span>`
+              : ''
+          }
+          ${
+            bk.loyaltyStampAwarded
+              ? `<span style="font-size: 0.72rem; color: var(--accent)">★ Sello acreditado</span>`
               : ''
           }
         </div>
@@ -388,13 +466,7 @@ function renderAgendaRow(bk, settings) {
     bk.barberName
   )}</strong>
           ${bk.clientPhone ? ` · Tel: ${esc(bk.clientPhone)}` : ''}
-          ${
-            bk.status === 'completed'
-              ? ` · <span style="color: var(--accent)">Cobrado ${formatARS(bk.finalAmount ?? bk.price)} (${esc(
-                  bk.paymentMethod || 'local'
-                )})</span>`
-              : ` · Lista ${formatARS(bk.price)} / Efvo ${formatARS(cashAmount)}`
-          }
+          ${priceMetaHtml}
         </div>
         ${
           bk.notes
@@ -412,16 +484,7 @@ function renderAgendaRow(bk, settings) {
               <button type="button" class="btn btn--outline-light btn--sm" data-send-reminder="${esc(bk.id)}">
                 Recordar ahora
               </button>
-              <button type="button" class="btn btn--accent btn--sm" data-checkout-cash="${esc(
-                bk.id
-              )}" data-amount="${cashAmount}">
-                Cobrar Efvo (${formatARS(cashAmount)})
-              </button>
-              <button type="button" class="btn btn--outline-light btn--sm" data-checkout-digital="${esc(
-                bk.id
-              )}" data-amount="${bk.price}">
-                Transf/Tarj (${formatARS(bk.price)})
-              </button>
+              ${checkoutButtonsHtml}
               <button type="button" class="btn btn--danger btn--sm" data-id="${esc(
                 bk.id
               )}" data-set-status="cancelled">Cancelar</button>
@@ -818,6 +881,10 @@ function renderServicesTab(container) {
                 Aplica ${discount}% OFF efectivo
               </label>
               <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+                <input type="checkbox" name="loyaltyEligible" ${srv.loyaltyEligible !== false ? 'checked' : ''} />
+                Suma sello Tarjeta Dual
+              </label>
+              <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
                 <input type="checkbox" name="active" ${srv.active ? 'checked' : ''} />
                 Visible en la web
               </label>
@@ -856,6 +923,12 @@ function renderServicesTab(container) {
           <label class="form-label">Descripción breve</label>
           <input class="form-input" name="description" placeholder="Qué incluye este servicio..." />
         </div>
+        <div class="form-field form-field--full" style="font-size: 0.84rem">
+          <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+            <input type="checkbox" name="loyaltyEligible" checked />
+            Suma sello en Tarjeta Dual (5° corte 50% OFF · 10° corte GRATIS)
+          </label>
+        </div>
       </div>
       <div style="margin-top: 1rem">
         <button type="submit" class="btn btn--accent btn--sm">Crear servicio</button>
@@ -875,6 +948,7 @@ function renderServicesTab(container) {
         badge: fd.get('badge'),
         description: fd.get('description'),
         cashDiscountEligible: form.querySelector('[name="cashDiscountEligible"]').checked,
+        loyaltyEligible: form.querySelector('[name="loyaltyEligible"]').checked,
         active: form.querySelector('[name="active"]').checked,
       });
       showToast('Servicio y precio actualizados en la web.', 'success');
@@ -900,6 +974,7 @@ function renderServicesTab(container) {
       durationMinutes: Number(fd.get('durationMinutes')),
       description: fd.get('description'),
       cashDiscountEligible: true,
+      loyaltyEligible: e.target.querySelector('[name="loyaltyEligible"]').checked,
     });
     showToast('Nuevo servicio agregado.', 'success');
     await refreshState();
@@ -1138,16 +1213,39 @@ function renderTeamAndBlocksTab(container) {
 }
 
 // ==========================================
-// TAB 5: CLIENTES (MINI CRM)
+// TAB 5: CLIENTES & TARJETA DUAL (MINI CRM)
 // ==========================================
 function renderClientsTab(container) {
-  const { bookings } = adminState.data;
+  const { bookings = [], loyaltyAccounts = [] } = adminState.data;
   const map = new Map();
 
+  const normalizeKey = (phone, fallbackName = '') => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.length >= 7) return digits.slice(-8);
+    return `name:${String(fallbackName || '').trim().toLowerCase()}`;
+  };
+
+  for (const acc of loyaltyAccounts) {
+    const key = acc.phoneKey || normalizeKey(acc.phoneDisplay, acc.clientName);
+    map.set(key, {
+      key,
+      name: acc.clientName || 'Cliente Dual',
+      phone: acc.phoneDisplay || acc.phoneKey || '',
+      email: '',
+      visits: 0,
+      spent: 0,
+      lastDate: '',
+      lastBarber: '—',
+      stamps: Number(acc.stamps || 0),
+      completedCycles: Number(acc.completedCycles || 0),
+    });
+  }
+
   for (const bk of bookings) {
-    const key = (bk.clientPhone || bk.clientName).replace(/\D/g, '') || bk.clientName.toLowerCase();
+    const key = normalizeKey(bk.clientPhone, bk.clientName);
     if (!map.has(key)) {
       map.set(key, {
+        key,
         name: bk.clientName,
         phone: bk.clientPhone,
         email: bk.clientEmail,
@@ -1155,26 +1253,64 @@ function renderClientsTab(container) {
         spent: 0,
         lastDate: bk.date,
         lastBarber: bk.barberName,
+        stamps: 0,
+        completedCycles: 0,
       });
     }
     const c = map.get(key);
+    if (!c.name || c.name === 'Cliente Dual') c.name = bk.clientName;
+    if (!c.phone && bk.clientPhone) c.phone = bk.clientPhone;
+    if (!c.email && bk.clientEmail) c.email = bk.clientEmail;
     if (bk.status !== 'cancelled') c.visits++;
     if (bk.status === 'completed') c.spent += Number(bk.finalAmount ?? bk.price);
-    if (bk.date >= c.lastDate) {
+    if (!c.lastDate || bk.date >= c.lastDate) {
       c.lastDate = bk.date;
       c.lastBarber = bk.barberName;
     }
   }
 
-  const clients = [...map.values()].sort((a, b) => b.visits - a.visits);
+  const clients = [...map.values()].sort(
+    (a, b) => b.stamps - a.stamps || b.visits - a.visits || a.name.localeCompare(b.name)
+  );
 
   container.innerHTML = `
     <div class="admin-topbar">
       <div>
-        <h1>Base de clientes (${clients.length})</h1>
-        <p class="admin-topbar__sub">Tu propia base de datos de clientes — 100% tuya, sin depender de plataformas externas.</p>
+        <h1>Base de clientes y Tarjeta Dual (${clients.length})</h1>
+        <p class="admin-topbar__sub">
+          Los sellos se suman solos al cobrar un Corte o Corte y Barba. Desde acá también podés ajustar o migrar tarjetas físicas.
+        </p>
       </div>
     </div>
+
+    <form class="admin-card" id="loyalty-migrate-form">
+      <div class="admin-card__title">
+        <span>Cargar sellos de tarjeta física (migración o ajuste rápido)</span>
+        <span style="font-size: 0.78rem; color: var(--accent)">5° corte 50% OFF · 10° corte GRATIS</span>
+      </div>
+      <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr))">
+        <div class="form-field">
+          <label class="form-label" for="mig-name">Nombre del cliente *</label>
+          <input class="form-input" id="mig-name" name="clientName" placeholder="Ej. Lucas Gómez" required />
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="mig-phone">WhatsApp *</label>
+          <input class="form-input" id="mig-phone" name="phone" type="tel" placeholder="Ej. 11 5544 3322" required />
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="mig-stamps">Sellos actuales en tarjeta física *</label>
+          <select class="form-input" id="mig-stamps" name="setStamps">
+            ${Array.from({ length: 10 }, (_, n) => {
+              const hint = n === 4 ? ' (próx: 50% OFF)' : n === 9 ? ' (próx: GRATIS)' : '';
+              return `<option value="${n}">${n} / 10 sellos${hint}</option>`;
+            }).join('')}
+          </select>
+        </div>
+      </div>
+      <div style="margin-top: 1rem">
+        <button type="submit" class="btn btn--accent btn--sm">Guardar sellos en Tarjeta Dual</button>
+      </div>
+    </form>
 
     <div class="admin-card">
       <div class="data-table-wrap">
@@ -1183,6 +1319,7 @@ function renderClientsTab(container) {
             <tr>
               <th>Cliente</th>
               <th>WhatsApp</th>
+              <th>Tarjeta Dual</th>
               <th>Turnos</th>
               <th>Último barbero</th>
               <th>Total abonado</th>
@@ -1192,16 +1329,56 @@ function renderClientsTab(container) {
           <tbody>
             ${clients
               .map((c) => {
-                const waUrl = c.phone
+                const digits = String(c.phone || '').replace(/\D/g, '');
+                const hasPhone = digits.length >= 7;
+                const nextStep = c.stamps + 1;
+                const nextBadge =
+                  nextStep === 10
+                    ? `<span class="loyalty-badge-pill">Próx: GRATIS</span>`
+                    : nextStep === 5
+                    ? `<span class="loyalty-badge-pill">Próx: 50% OFF</span>`
+                    : c.completedCycles > 0
+                    ? `<span style="font-size: 0.72rem; color: var(--ink-light-muted)">${c.completedCycles} ${
+                        c.completedCycles === 1 ? 'ciclo completado' : 'ciclos completados'
+                      }</span>`
+                    : '';
+
+                const waUrl = hasPhone
                   ? buildWhatsAppUrl(
                       c.phone,
-                      `Hola ${c.name}! Te escribimos desde Dual Barber. Cuando quieras te esperamos para tu próximo corte.`
+                      `Hola ${c.name}! Te escribimos desde Dual Barber. Tenés ${c.stamps}/10 sellos en tu Tarjeta Dual. ¡Cuando quieras te esperamos!`
                     )
                   : '';
                 return `
                 <tr>
                   <td><strong>${esc(c.name)}</strong><div style="font-size: 0.76rem">${esc(c.email || '')}</div></td>
                   <td class="tabular-nums">${esc(c.phone || '—')}</td>
+                  <td>
+                    <div class="loyalty-cell">
+                      <div class="loyalty-stepper">
+                        <button
+                          type="button"
+                          class="loyalty-stepper__btn"
+                          title="Restar 1 sello"
+                          data-loyalty-phone="${esc(c.phone || '')}"
+                          data-loyalty-name="${esc(c.name)}"
+                          data-loyalty-delta="-1"
+                          ${!hasPhone || c.stamps <= 0 ? 'disabled' : ''}
+                        >−</button>
+                        <span class="loyalty-stepper__count tabular-nums">${c.stamps}/10</span>
+                        <button
+                          type="button"
+                          class="loyalty-stepper__btn"
+                          title="Sumar 1 sello"
+                          data-loyalty-phone="${esc(c.phone || '')}"
+                          data-loyalty-name="${esc(c.name)}"
+                          data-loyalty-delta="1"
+                          ${!hasPhone ? 'disabled' : ''}
+                        >+</button>
+                      </div>
+                      ${nextBadge ? `<div>${nextBadge}</div>` : ''}
+                    </div>
+                  </td>
                   <td class="tabular-nums">${c.visits}</td>
                   <td>${esc(c.lastBarber)}</td>
                   <td class="tabular-nums"><strong>${formatARS(c.spent)}</strong></td>
@@ -1221,6 +1398,43 @@ function renderClientsTab(container) {
       </div>
     </div>
   `;
+
+  container.querySelector('#loyalty-migrate-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await adminAdjustLoyalty({
+        clientName: fd.get('clientName'),
+        phone: fd.get('phone'),
+        setStamps: Number(fd.get('setStamps')),
+      });
+      const acc = res.account;
+      showToast(`Tarjeta Dual guardada: ${acc.clientName} ahora tiene ${acc.stamps}/10 sellos.`, 'success');
+      await refreshState();
+    } catch (err) {
+      showToast(err.message || 'No pudimos guardar los sellos. Verificá el WhatsApp.', 'error');
+    }
+  });
+
+  container.querySelectorAll('[data-loyalty-delta]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const phone = btn.dataset.loyaltyPhone;
+      const clientName = btn.dataset.loyaltyName;
+      const delta = Number(btn.dataset.loyaltyDelta);
+      try {
+        const res = await adminAdjustLoyalty({ phone, clientName, delta });
+        const acc = res.account;
+        const msg =
+          delta > 0 && acc.stamps === 0 && acc.completedCycles > 0
+            ? `${acc.clientName} completó el ciclo 10/10 · Tarjeta reiniciada a 0/10.`
+            : `${acc.clientName}: Tarjeta Dual actualizada a ${acc.stamps}/10 sellos.`;
+        showToast(msg, 'success');
+        await refreshState();
+      } catch (err) {
+        showToast(err.message || 'No pudimos actualizar los sellos.', 'error');
+      }
+    });
+  });
 }
 
 // ==========================================

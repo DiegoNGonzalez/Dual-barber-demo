@@ -77,6 +77,7 @@
         <nav aria-label="Navegación principal">
           <ul class="nav-links">
             <li><a href="#servicios">Servicios</a></li>
+            <li><a href="#tarjeta-dual">Tarjeta Dual</a></li>
             <li><a href="#turnos">Turnos online</a></li>
             <li><a href="#equipo">Equipo</a></li>
             <li><a href="#resenas">Reseñas</a></li>
@@ -109,6 +110,7 @@
     <!-- Menú móvil -->
     <div class="mobile-menu" id="mobile-menu" aria-hidden="true">
       <a href="#servicios" class="mobile-nav-link">Servicios y precios</a>
+      <a href="#tarjeta-dual" class="mobile-nav-link">Tarjeta Dual (5° 50% · 10° Gratis)</a>
       <a href="#turnos" class="mobile-nav-link">Turnos online</a>
       <a href="#equipo" class="mobile-nav-link">Nuestro equipo</a>
       <a href="#resenas" class="mobile-nav-link">Reseñas Google</a>
@@ -214,6 +216,39 @@
           </div>
 
           <div class="services-grid" id="services-grid" aria-live="polite"></div>
+
+          <!-- TARJETA DUAL DIGITAL (FIDELIZACIÓN 5° = 50% OFF · 10° = GRATIS) -->
+          <div class="loyalty-showcase" id="tarjeta-dual">
+            <div class="loyalty-showcase__copy">
+              <span class="eyebrow">Tarjeta Dual · Club de fidelización</span>
+              <h3 class="loyalty-showcase__title">
+                Tu 5° corte al <em>50% OFF</em>.<br />El 10°, <em>va por la casa.</em>
+              </h3>
+              <p class="loyalty-showcase__desc">
+                Olvidate de llevar la tarjeta de cartón. Cada vez que completás un
+                <strong>Corte de Cabello</strong> o <strong>Corte y Barba</strong>, sumás un sello
+                automáticamente con tu número de WhatsApp.
+              </p>
+
+              <form class="loyalty-lookup" id="loyalty-lookup-form">
+                <label for="loyalty-phone-input" class="sr-only">Tu WhatsApp para consultar sellos</label>
+                <input
+                  type="tel"
+                  class="form-input"
+                  id="loyalty-phone-input"
+                  placeholder="Consultá tus sellos con tu WhatsApp (ej. 11 4908 7712)"
+                  required
+                />
+                <button type="submit" class="btn btn--accent btn--sm">Ver mi tarjeta</button>
+              </form>
+              <div class="loyalty-lookup__hint" id="loyalty-lookup-feedback">
+                Al 5° corte aplica 50% OFF sobre precio lista (no acumulable con descuento efectivo).
+                Excluye servicio de Barba sola.
+              </div>
+            </div>
+
+            <div class="loyalty-card-wrap" id="loyalty-card-preview"></div>
+          </div>
         </div>
       </section>
 
@@ -284,7 +319,7 @@
 
               <div class="summary-total">
                 <div class="summary-total__main">
-                  <span class="summary-row__label">Valor lista</span>
+                  <span class="summary-row__label" id="sum-price-label">Valor lista</span>
                   <span class="summary-total__price tabular-nums" id="sum-price">—</span>
                 </div>
                 <div class="summary-total__cash">
@@ -522,6 +557,7 @@
 
           <div class="footer-links">
             <a href="#servicios">Servicios</a>
+            <a href="#tarjeta-dual">Tarjeta Dual</a>
             <a href="#turnos">Turnos online</a>
             <a href="#equipo">Equipo</a>
             <a href="#resenas">Reseñas Google</a>
@@ -555,10 +591,10 @@
         <div class="modal__header">
           <div>
             <h2 class="step-heading" id="modal-title-turnos" style="margin-bottom: 0.15rem">
-              Gestionar mi turno
+              Mis turnos y Tarjeta Dual
             </h2>
             <p style="font-size: 0.84rem; color: var(--ink-light-secondary)">
-              Reprogramá o cancelá sin drama hasta 1 hora antes.
+              Reprogramá, cancelá hasta 1 hora antes o consultá tus sellos acumulados.
             </p>
           </div>
           <button type="button" class="modal__close" id="btn-close-my-bookings" aria-label="Cerrar">

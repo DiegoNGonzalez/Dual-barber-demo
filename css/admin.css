@@ -265,9 +265,10 @@
   font-weight: 800;
   margin-bottom: 1rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.65rem 1rem;
 }
 
 /* Lista de turnos en Agenda */
@@ -407,6 +408,51 @@
   color: var(--ink-light-secondary);
 }
 
+.loyalty-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.loyalty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.loyalty-stepper__btn {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-dark-strong);
+  background-color: var(--bg-surface);
+  color: var(--ink-light);
+  font-weight: 800;
+  font-size: 0.82rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.loyalty-stepper__btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.loyalty-stepper__btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.loyalty-stepper__count {
+  min-width: 44px;
+  text-align: center;
+  font-weight: 800;
+  color: var(--ink-light);
+}
+
 /* Mobile Nav bar para Admin */
 .admin-mobile-tabs {
   display: none;
@@ -420,9 +466,14 @@
   gap: 0.45rem;
 }
 
+.admin-mobile-tabs .pill-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 @media (max-width: 960px) {
   .admin-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .admin-sidebar {
@@ -434,11 +485,11 @@
   }
 
   .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .admin-grid-2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

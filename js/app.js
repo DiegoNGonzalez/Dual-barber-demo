@@ -2,6 +2,7 @@ import {
   cancelBooking,
   createBooking,
   getAvailability,
+  getLoyaltyStatus,
   getPublicBootstrap,
   lookupBookings,
   rescheduleBooking,
@@ -36,6 +37,8 @@ const state = {
   selectedTime: null,
   availability: null,
   loadingSlots: false,
+  liveLoyalty: null,
+  lookupLoyalty: null,
   confirmedBooking: null,
   lastNotifications: [],
   reschedulingCode: null,
@@ -68,6 +71,7 @@ async function init() {
 
     renderHeroAndBrand();
     renderServices();
+    setupLoyaltyShowcase();
     renderTeam();
     renderGoogleReviews();
     renderLocationAndHours();
@@ -83,6 +87,116 @@ async function init() {
     console.error(err);
     showToast('No pudimos cargar los datos de la barbería. Intentá recargar.', 'error');
   }
+}
+
+function renderLoyaltyCardMarkup(loyalty, { compact = false, isSample = false } = {}) {
+  const stamps = Number(loyalty?.stamps || 0);
+  const nextStep = stamps + 1;
+  const cycles = Number(loyalty?.completedCycles || 0);
+  const holder = isSample
+    ? 'Ejemplo visual · Ingresá tu WhatsApp'
+    : loyalty?.clientName
+    ? `${loyalty.clientName}${cycles > 0 ? ` · ${cycles} ${cycles === 1 ? 'ciclo' : 'ciclos'}` : ''}`
+    : 'Tarjeta Dual nueva · Lista para sumar';
+
+  let footText = 'Cada Corte o Corte y Barba suma 1 sello al completarse.';
+  if (!isSample) {
+    if (nextStep === 5) {
+      footText = '🎉 ¡Tu próximo corte elegible tiene 50% OFF!';
+    } else if (nextStep === 10) {
+      footText = '🎉 ¡Tu próximo corte elegible es GRATIS ($0)!';
+    } else if (stamps < 4) {
+      const falta = 5 - nextStep;
+      footText = `Te ${falta === 1 ? 'falta 1 corte' : `faltan ${falta} cortes`} para el 50% OFF.`;
+    } else {
+      const falta = 10 - nextStep;
+      footText = `Te ${falta === 1 ? 'falta 1 corte' : `faltan ${falta} cortes`} para tu corte GRATIS.`;
+    }
+  }
+
+  const slotsHtml = Array.from({ length: 10 }, (_, idx) => {
+    const n = idx + 1;
+    const filled = n <= stamps;
+    const isHalf = n === 5;
+    const isFree = n === 10;
+    const isNextReward = !isSample && n === nextStep && (isHalf || isFree);
+    const cls = [
+      'stamp-slot',
+      filled ? 'is-filled' : '',
+      !filled && (isHalf || isFree) ? 'is-milestone' : '',
+      isNextReward ? 'is-next-reward' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const tag = isHalf ? '50%' : isFree ? 'GRATIS' : '';
+    return `
+      <div class="${cls}" title="${isHalf ? '5° corte: 50% OFF' : isFree ? '10° corte: GRATIS' : `Corte ${n}`}">
+        <span class="stamp-slot__num tabular-nums">${filled ? '✓' : n}</span>
+        ${tag ? `<span class="stamp-slot__tag">${tag}</span>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="loyalty-card ${compact ? 'loyalty-card--compact' : ''}">
+      <div class="loyalty-card__top">
+        <div>
+          <div class="dual-logo" style="transform: scale(0.86); transform-origin: left top">
+            <span class="dual-logo__main">DUAL</span>
+            <span class="dual-logo__rule" aria-hidden="true"></span>
+            <span class="dual-logo__sub">BARBER</span>
+          </div>
+          <div class="loyalty-card__holder">${esc(holder)}</div>
+        </div>
+        <div class="loyalty-card__counter">
+          <div class="loyalty-card__count-num tabular-nums">${stamps} / 10</div>
+          <div class="loyalty-card__count-label">Sellos</div>
+        </div>
+      </div>
+
+      <div class="stamp-grid">${slotsHtml}</div>
+
+      <div class="loyalty-card__foot">
+        <span>${esc(footText)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function setupLoyaltyShowcase() {
+  const preview = document.getElementById('loyalty-card-preview');
+  const form = document.getElementById('loyalty-lookup-form');
+  const feedback = document.getElementById('loyalty-lookup-feedback');
+  if (!preview || !form) return;
+
+  // Vista inicial de demostración (4 sellos para mostrar ambos hitos 50% y GRATIS)
+  preview.innerHTML = renderLoyaltyCardMarkup({ stamps: 4, completedCycles: 0 }, { isSample: true });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const phone = document.getElementById('loyalty-phone-input').value.trim();
+    if (!phone) return;
+    try {
+      const { loyalty } = await getLoyaltyStatus(phone);
+      preview.innerHTML = renderLoyaltyCardMarkup(loyalty, { isSample: false });
+      if (!loyalty.found) {
+        feedback.textContent =
+          'Todavía no tenés sellos registrados con este número. Al completar tu próximo Corte o Corte y Barba sumás tu 1° sello automáticamente.';
+      } else if (loyalty.benefit === 'free') {
+        feedback.innerHTML = `<strong style="color: var(--accent)">¡Felicitaciones ${esc(
+          loyalty.clientName
+        )}! Llevás 9/10 sellos: tu próximo Corte o Corte y Barba es GRATIS ($0).</strong>`;
+      } else if (loyalty.benefit === 'half_off') {
+        feedback.innerHTML = `<strong style="color: var(--accent)">¡Bien ahí ${esc(
+          loyalty.clientName
+        )}! Llevás 4/10 sellos: tu próximo Corte o Corte y Barba tiene 50% OFF.</strong>`;
+      } else {
+        feedback.textContent = `${loyalty.clientName}: tenés ${loyalty.stamps}/10 sellos acumulados en tu Tarjeta Dual.`;
+      }
+    } catch (err) {
+      showToast(err.message || 'Ingresá un número de WhatsApp válido.', 'error');
+    }
+  });
 }
 
 function findFirstOpenDate() {
@@ -216,6 +330,13 @@ function renderServices() {
                     ? `<div class="price-cash tabular-nums">${formatARS(cash)} en efectivo (${discount}% OFF)</div>`
                     : ''
                 }
+                <div style="font-size: 0.74rem; color: var(--ink-dark-muted); margin-top: 0.3rem; font-weight: 600">
+                  ${
+                    srv.loyaltyEligible !== false
+                      ? '✓ Suma sello Tarjeta Dual'
+                      : 'No suma sello Tarjeta Dual (solo Cortes)'
+                  }
+                </div>
               </div>
             </div>
             <div class="service-card__cta">
@@ -238,6 +359,7 @@ function renderServices() {
       state.confirmedBooking = null;
       state.selectedServiceId = btn.dataset.pickService;
       state.selectedTime = null;
+      state.liveLoyalty = null;
       goToStep(2);
       document.getElementById('turnos').scrollIntoView({ behavior: 'smooth' });
     });
@@ -419,12 +541,31 @@ function updateSummary() {
     : 'Sin elegir';
 
   if (srv) {
-    const cash = calcCashPrice(srv.price, discount, srv.cashDiscountEligible);
-    document.getElementById('sum-price').textContent = formatARS(srv.price);
-    document.getElementById('sum-cash-price').textContent = srv.cashDiscountEligible
-      ? formatARS(cash)
-      : formatARS(srv.price);
+    const loy = state.liveLoyalty;
+    const priceLabelEl = document.getElementById('sum-price-label');
+    const cashLabelEl = document.getElementById('sum-cash-label');
+    if (loy && loy.serviceEligible && loy.benefit === 'free') {
+      if (priceLabelEl) priceLabelEl.textContent = 'Con Tarjeta Dual';
+      document.getElementById('sum-price').textContent = '$0';
+      cashLabelEl.textContent = 'Tarjeta Dual (10° corte)';
+      document.getElementById('sum-cash-price').textContent = 'GRATIS';
+    } else if (loy && loy.serviceEligible && loy.benefit === 'half_off') {
+      if (priceLabelEl) priceLabelEl.textContent = 'Con Tarjeta Dual';
+      document.getElementById('sum-price').textContent = formatARS(loy.effectivePrice);
+      cashLabelEl.textContent = 'Tarjeta Dual (5° corte · 50% OFF)';
+      document.getElementById('sum-cash-price').textContent = 'No acum. efvo.';
+    } else {
+      if (priceLabelEl) priceLabelEl.textContent = 'Valor lista';
+      const cash = calcCashPrice(srv.price, discount, srv.cashDiscountEligible);
+      document.getElementById('sum-price').textContent = formatARS(srv.price);
+      cashLabelEl.textContent = `En efectivo (${discount}% OFF)`;
+      document.getElementById('sum-cash-price').textContent = srv.cashDiscountEligible
+        ? formatARS(cash)
+        : formatARS(srv.price);
+    }
   } else {
+    const priceLabelEl = document.getElementById('sum-price-label');
+    if (priceLabelEl) priceLabelEl.textContent = 'Valor lista';
     document.getElementById('sum-price').textContent = '—';
     document.getElementById('sum-cash-price').textContent = '—';
   }
@@ -459,7 +600,14 @@ function renderStep1Service(container) {
           )}">
               <div>
                 <div class="option-card__title">${esc(srv.name)}</div>
-                <div class="option-card__meta">${esc(srv.durationMinutes)} min · ${esc(srv.description)}</div>
+                <div class="option-card__meta">
+                  ${esc(srv.durationMinutes)} min · ${esc(srv.description)}
+                  ${
+                    srv.loyaltyEligible !== false
+                      ? ' · <span style="color: var(--accent)">Suma sello Tarjeta Dual</span>'
+                      : ' · No suma sello'
+                  }
+                </div>
               </div>
               <div class="option-card__right">
                 <div class="option-card__price tabular-nums">${formatARS(srv.price)}</div>
@@ -488,6 +636,7 @@ function renderStep1Service(container) {
     btn.addEventListener('click', () => {
       state.selectedServiceId = btn.dataset.srvId;
       state.selectedTime = null;
+      state.liveLoyalty = null;
       renderStep1Service(container);
       updateSummary();
     });
@@ -750,14 +899,79 @@ async function loadSlotsForSelectedDate() {
   }
 }
 
+function renderStep4LoyaltyBanner(bannerEl) {
+  if (!bannerEl) return;
+  const loy = state.liveLoyalty;
+  if (!loy) {
+    bannerEl.innerHTML = '';
+    return;
+  }
+
+  if (!loy.serviceEligible) {
+    bannerEl.innerHTML = `
+      <div class="loyalty-inline-banner">
+        <strong>Tarjeta Dual (${loy.stamps}/10 sellos):</strong>
+        este servicio no suma sello ni aplica descuento de fidelidad (válido para Corte de Cabello y Corte y Barba).
+      </div>
+    `;
+    return;
+  }
+
+  if (loy.benefit === 'free') {
+    bannerEl.innerHTML = `
+      <div class="loyalty-inline-banner loyalty-inline-banner--reward">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem">
+          <span class="loyalty-badge-pill">10° CORTE · GRATIS</span>
+          <strong>${esc(loy.clientName || 'Cliente Dual')} · 9/10 sellos</strong>
+        </div>
+        ¡Este turno es <strong>GRATIS ($0)</strong> por tu Tarjeta Dual! Al completarlo en el local iniciás un ciclo nuevo.
+      </div>
+    `;
+    return;
+  }
+
+  if (loy.benefit === 'half_off') {
+    bannerEl.innerHTML = `
+      <div class="loyalty-inline-banner loyalty-inline-banner--reward">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem">
+          <span class="loyalty-badge-pill">5° CORTE · 50% OFF</span>
+          <strong>${esc(loy.clientName || 'Cliente Dual')} · 4/10 sellos</strong>
+        </div>
+        Tu corte queda en <strong class="tabular-nums">${formatARS(
+          loy.effectivePrice
+        )}</strong> (50% OFF sobre precio lista, no acumulable con descuento en efectivo).
+      </div>
+    `;
+    return;
+  }
+
+  const who = loy.found && loy.clientName ? `${esc(loy.clientName)} · ` : '';
+  const nextMilestone =
+    loy.stamps < 4
+      ? `Te ${loy.remainingToHalfOff === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToHalfOff} cortes más`} después de este para el 50% OFF.`
+      : `Te ${loy.remainingToFree === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToFree} cortes más`} después de este para tu corte GRATIS.`;
+
+  bannerEl.innerHTML = `
+    <div class="loyalty-inline-banner">
+      <strong>Tarjeta Dual (${who}${loy.stamps}/10 sellos):</strong>
+      al completar este corte en el local sumás automáticamente tu sello <strong>#${loy.nextStep}/10</strong>. ${nextMilestone}
+    </div>
+  `;
+}
+
 function renderStep4ClientForm(container) {
   const ntf = state.settings.notifications || {};
   const remH = Number(ntf.reminderHoursBefore || 2);
+  state.liveLoyalty = null;
+  updateSummary();
+
   container.innerHTML = `
     <h3 class="step-heading">4. Tus datos para reservar</h3>
     <p class="step-sub">
-      Sin crear cuenta ni seña previa. Te enviamos la confirmación al instante y un recordatorio
-      automático ${remH} ${remH === 1 ? 'hora' : 'horas'} antes desde Dual Barber.
+      Sin crear cuenta ni seña previa. Ingresá tu WhatsApp para detectar automáticamente los sellos
+      de tu <strong>Tarjeta Dual</strong> y recibir confirmación + recordatorio ${remH} ${
+    remH === 1 ? 'hora' : 'horas'
+  } antes.
     </p>
 
     <form id="booking-confirm-form">
@@ -767,8 +981,8 @@ function renderStep4ClientForm(container) {
           <input class="form-input" id="client-name" name="clientName" type="text" placeholder="Ej. Matías López" required minlength="2" />
         </div>
         <div class="form-field">
-          <label class="form-label" for="client-phone">WhatsApp *</label>
-          <input class="form-input" id="client-phone" name="clientPhone" type="tel" placeholder="Ej. 11 5432 8899" required />
+          <label class="form-label" for="client-phone">WhatsApp (identifica tu Tarjeta Dual) *</label>
+          <input class="form-input" id="client-phone" name="clientPhone" type="tel" placeholder="Ej. 11 4908 7712" required />
         </div>
         <div class="form-field form-field--full">
           <label class="form-label" for="client-email">Email (para confirmación y recordatorio) *</label>
@@ -780,6 +994,8 @@ function renderStep4ClientForm(container) {
         </div>
       </div>
 
+      <div id="step4-loyalty-banner" aria-live="polite"></div>
+
       <div class="booking-footer-nav">
         <button type="button" class="btn btn--outline-light btn--sm" id="btn-step4-prev">← Cambiar horario</button>
         <button type="submit" class="btn btn--accent" id="btn-submit-booking">
@@ -789,7 +1005,49 @@ function renderStep4ClientForm(container) {
     </form>
   `;
 
-  container.querySelector('#btn-step4-prev').addEventListener('click', () => goToStep(3));
+  container.querySelector('#btn-step4-prev').addEventListener('click', () => {
+    state.liveLoyalty = null;
+    goToStep(3);
+  });
+
+  // Detección automática en vivo de Tarjeta Dual al escribir WhatsApp
+  const phoneInput = container.querySelector('#client-phone');
+  const bannerEl = container.querySelector('#step4-loyalty-banner');
+  let loyaltyTimer = null;
+  let loyaltySeq = 0;
+
+  const checkLoyalty = async () => {
+    const raw = phoneInput.value.trim();
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 8) {
+      state.liveLoyalty = null;
+      renderStep4LoyaltyBanner(bannerEl);
+      updateSummary();
+      return;
+    }
+    const seq = ++loyaltySeq;
+    try {
+      const { loyalty } = await getLoyaltyStatus(raw, state.selectedServiceId);
+      if (seq !== loyaltySeq) return;
+      state.liveLoyalty = loyalty;
+      renderStep4LoyaltyBanner(bannerEl);
+      updateSummary();
+    } catch {
+      if (seq !== loyaltySeq) return;
+      state.liveLoyalty = null;
+      renderStep4LoyaltyBanner(bannerEl);
+      updateSummary();
+    }
+  };
+
+  phoneInput.addEventListener('input', () => {
+    clearTimeout(loyaltyTimer);
+    loyaltyTimer = setTimeout(checkLoyalty, 220);
+  });
+  phoneInput.addEventListener('blur', () => {
+    clearTimeout(loyaltyTimer);
+    checkLoyalty();
+  });
 
   const form = container.querySelector('#booking-confirm-form');
   form.addEventListener('submit', async (e) => {
@@ -812,6 +1070,8 @@ function renderStep4ClientForm(container) {
       });
       state.confirmedBooking = res.booking;
       state.lastNotifications = res.notifications || [];
+      if (res.loyalty) state.liveLoyalty = res.loyalty;
+      updateSummary();
       updateStepTabs();
       renderBookingStep();
       showToast(`¡Turno confirmado! Código ${res.booking.code}`, 'success');
@@ -834,6 +1094,43 @@ function renderReceipt(container) {
   const waLog = state.lastNotifications.find((n) => n.channel === 'whatsapp');
   const samplePreview = (waLog || emailLog)?.previewText || '';
   const isDemoPreview = state.lastNotifications.some((n) => n.status === 'simulated');
+
+  let priceHtml = `${formatARS(bk.price)} <span style="color: var(--accent)">(${formatARS(
+    bk.cashPrice
+  )} efvo.)</span>`;
+  if (bk.loyaltyBenefit === 'free') {
+    priceHtml = `<span style="color: var(--accent)">$0 · 10° corte GRATIS</span>`;
+  } else if (bk.loyaltyBenefit === 'half_off') {
+    const halfAmt = bk.effectivePrice ?? Math.round(bk.price * 0.5);
+    priceHtml = `${formatARS(halfAmt)} <span style="color: var(--accent)">(5° corte · 50% OFF)</span>`;
+  }
+
+  let loyaltyReceiptNote = '';
+  if (bk.loyaltyEligible !== false) {
+    if (bk.loyaltyBenefit === 'free') {
+      loyaltyReceiptNote = `
+        <div class="loyalty-inline-banner loyalty-inline-banner--reward" style="margin-top: 0; margin-bottom: 1.25rem">
+          <strong>Tarjeta Dual · 10° corte GRATIS aplicado:</strong> al completar tu corte en el local cerrás tu ciclo 10/10 y arrancás una tarjeta nueva.
+        </div>
+      `;
+    } else if (bk.loyaltyBenefit === 'half_off') {
+      loyaltyReceiptNote = `
+        <div class="loyalty-inline-banner loyalty-inline-banner--reward" style="margin-top: 0; margin-bottom: 1.25rem">
+          <strong>Tarjeta Dual · 5° corte 50% OFF aplicado:</strong> abonás ${formatARS(
+            bk.effectivePrice ?? Math.round(bk.price * 0.5)
+          )} en el local (no acumulable con 10% efectivo) y al completarse acreditamos tu sello #5/10.
+        </div>
+      `;
+    } else if (bk.loyaltyStep) {
+      loyaltyReceiptNote = `
+        <div class="loyalty-inline-banner" style="margin-top: 0; margin-bottom: 1.25rem">
+          <strong>Tarjeta Dual:</strong> al completar este corte en el local sumás automáticamente tu sello <strong>#${esc(
+            bk.loyaltyStep
+          )}/10</strong> con tu WhatsApp.
+        </div>
+      `;
+    }
+  }
 
   const statusItems = [];
   if (ntf.emailEnabled && bk.clientEmail) {
@@ -860,7 +1157,10 @@ function renderReceipt(container) {
 
   container.innerHTML = `
     <div class="receipt-card">
-      <span class="status-pill status-pill--confirmed">Turno confirmado</span>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem">
+        <span class="status-pill status-pill--confirmed">Turno confirmado</span>
+        ${bk.loyaltyLabel ? `<span class="loyalty-badge-pill">${esc(bk.loyaltyLabel)}</span>` : ''}
+      </div>
       <h3 class="step-heading" style="margin-top: 0.75rem">¡Listo, ${esc(bk.clientName)}! Ya tenés tu turno</h3>
       <p style="font-size: 0.9rem; color: var(--ink-light-secondary)">
         No tenés que avisarnos nada: tu reserva ya entró en la agenda de ${esc(bk.barberName)}.
@@ -884,11 +1184,11 @@ function renderReceipt(container) {
         </div>
         <div>
           <div class="hero-strip__label">Valor en el local</div>
-          <div style="font-weight: 700; margin-top: 0.2rem" class="tabular-nums">${formatARS(
-            bk.price
-          )} <span style="color: var(--accent)">(${formatARS(bk.cashPrice)} efvo.)</span></div>
+          <div style="font-weight: 700; margin-top: 0.2rem" class="tabular-nums">${priceHtml}</div>
         </div>
       </div>
+
+      ${loyaltyReceiptNote}
 
       ${
         statusItems.length > 0
@@ -933,6 +1233,7 @@ function renderReceipt(container) {
   container.querySelector('#btn-new-booking').addEventListener('click', () => {
     state.confirmedBooking = null;
     state.lastNotifications = [];
+    state.liveLoyalty = null;
     state.selectedTime = null;
     goToStep(1);
   });
@@ -982,9 +1283,34 @@ function closeMyBookingsModal() {
 async function runLookup(query) {
   const box = document.getElementById('lookup-results');
   box.innerHTML = `<p style="font-size: 0.86rem; color: var(--ink-light-secondary)">Buscando tus reservas...</p>`;
+  state.lookupLoyalty = null;
   try {
     const { bookings } = await lookupBookings(query);
+    const phoneForLoyalty =
+      (bookings && bookings.length > 0 && bookings[0].clientPhone) ||
+      (query.replace(/\D/g, '').length >= 8 ? query : '');
+
+    if (phoneForLoyalty) {
+      try {
+        const res = await getLoyaltyStatus(phoneForLoyalty);
+        state.lookupLoyalty = res.loyalty || null;
+      } catch {
+        state.lookupLoyalty = null;
+      }
+    }
+
     if (!bookings || bookings.length === 0) {
+      if (state.lookupLoyalty && state.lookupLoyalty.found) {
+        box.innerHTML = `
+          <div style="margin-bottom: 1rem">
+            ${renderLoyaltyCardMarkup(state.lookupLoyalty, { compact: true })}
+          </div>
+          <p style="font-size: 0.86rem; color: var(--ink-light-secondary)">
+            No encontramos turnos activos con “${esc(query)}”, pero acá tenés el estado de tu Tarjeta Dual.
+          </p>
+        `;
+        return;
+      }
       box.innerHTML = `<p style="font-size: 0.88rem; color: var(--ink-light-secondary)">No encontramos turnos con “${esc(
         query
       )}”. Verificá el código (ej. DUAL-6342) o tu número de WhatsApp.</p>`;
@@ -1000,22 +1326,37 @@ function renderLookupCards(bookings, originalQuery) {
   const box = document.getElementById('lookup-results');
   const maxMods = Number(state.settings?.maxModifications || 4);
 
-  box.innerHTML = bookings
+  const loyaltyCardHtml = state.lookupLoyalty
+    ? `<div style="margin-bottom: 1rem">${renderLoyaltyCardMarkup(state.lookupLoyalty, { compact: true })}</div>`
+    : '';
+
+  const cardsHtml = bookings
     .map((bk) => {
       const canEdit = bk.status === 'confirmed';
       const remaining = Math.max(0, maxMods - Number(bk.modificationsCount || 0));
       const isEditing = state.reschedulingCode === bk.code;
 
+      let priceText = `${formatARS(bk.price)} (${formatARS(bk.cashPrice)} efvo.)`;
+      if (bk.loyaltyBenefit === 'free') {
+        priceText = `<strong style="color: var(--accent)">$0 · 10° corte GRATIS</strong>`;
+      } else if (bk.loyaltyBenefit === 'half_off') {
+        const halfAmt = bk.effectivePrice ?? Math.round(bk.price * 0.5);
+        priceText = `<strong style="color: var(--accent)">${formatARS(halfAmt)} · 5° corte 50% OFF</strong>`;
+      }
+
       return `
         <div class="my-booking-card">
           <div class="my-booking-card__top">
-            <strong class="tabular-nums" style="color: var(--accent)">${esc(bk.code)}</strong>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem">
+              <strong class="tabular-nums" style="color: var(--accent)">${esc(bk.code)}</strong>
+              ${bk.loyaltyLabel ? `<span class="loyalty-badge-pill">${esc(bk.loyaltyLabel)}</span>` : ''}
+            </div>
             <span class="status-pill status-pill--${esc(bk.status)}">${esc(statusLabel(bk.status))}</span>
           </div>
           <div style="font-weight: 700; font-size: 1rem">${esc(bk.serviceName)} · ${esc(bk.barberName)}</div>
           <div style="font-size: 0.86rem; color: var(--ink-light-secondary); margin-top: 0.25rem">
             ${esc(formatDateLong(bk.date))} a las <strong class="tabular-nums">${esc(bk.time)} hs</strong>
-            · ${formatARS(bk.price)} (${formatARS(bk.cashPrice)} efvo.)
+            · ${priceText}
           </div>
 
           ${
@@ -1071,6 +1412,8 @@ function renderLookupCards(bookings, originalQuery) {
       `;
     })
     .join('');
+
+  box.innerHTML = loyaltyCardHtml + cardsHtml;
 
   box.querySelectorAll('[data-cancel-code]').forEach((btn) => {
     btn.addEventListener('click', async () => {

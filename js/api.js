@@ -1,9 +1,11 @@
 import {
   createClientSeed,
   loadLocalStore,
+  localAdjustLoyalty,
   localComputeOpenStatus,
   localCreateBooking,
   localGetAvailability,
+  localGetLoyaltyStatus,
   localRecordNotifications,
   saveLocalStore,
 } from './seed-client.js';
@@ -99,14 +101,25 @@ export async function getAvailability({ date, serviceId, barberId = 'any', exclu
   });
 }
 
+export async function getLoyaltyStatus(phone, serviceId = '') {
+  if (!useLocalMode) {
+    const qs = new URLSearchParams({ phone });
+    if (serviceId) qs.set('serviceId', serviceId);
+    return serverFetch(`/api/loyalty?${qs.toString()}`);
+  }
+  const store = loadLocalStore();
+  return { loyalty: localGetLoyaltyStatus(store, phone, serviceId || null) };
+}
+
 export async function createBooking(payload) {
   if (!useLocalMode) {
     return serverFetch('/api/bookings', { method: 'POST', body: JSON.stringify(payload) });
   }
   const store = loadLocalStore();
+  const loyalty = localGetLoyaltyStatus(store, payload.clientPhone, payload.serviceId);
   const booking = localCreateBooking(store, payload, false);
   const notifications = localRecordNotifications(store, booking, 'confirmation');
-  return { booking, notifications };
+  return { booking, notifications, loyalty };
 }
 
 export async function lookupBookings(query) {
@@ -209,6 +222,7 @@ export async function getAdminState() {
   const store = loadLocalStore();
   return {
     ...store,
+    loyaltyAccounts: store.loyaltyAccounts || [],
     notifications: store.notifications || [],
     notificationProviders: {
       emailConfigured: false,
@@ -218,6 +232,18 @@ export async function getAdminState() {
     googlePlacesConfigured: false,
     serverTime: getBuenosAiresNow(),
   };
+}
+
+export async function adminAdjustLoyalty(payload) {
+  if (!useLocalMode) {
+    return serverFetch('/api/admin/loyalty/adjust', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+  const store = loadLocalStore();
+  const account = localAdjustLoyalty(store, payload);
+  return { account };
 }
 
 export async function adminCreateBooking(payload) {
@@ -239,8 +265,20 @@ export async function adminUpdateBooking(id, patch) {
   const bk = store.bookings.find((b) => b.id === id);
   if (!bk) throw new Error('Turno no encontrado.');
   Object.assign(bk, patch);
+  let loyaltyAccount = null;
+  const srv = store.services.find((s) => s.id === bk.serviceId);
+  const eligible =
+    bk.loyaltyEligible !== undefined ? Boolean(bk.loyaltyEligible) : srv ? srv.loyaltyEligible !== false : true;
+  if (bk.status === 'completed' && eligible && !bk.loyaltyStampAwarded && (bk.clientPhone || '').replace(/\D/g, '').length >= 7) {
+    loyaltyAccount = localAdjustLoyalty(store, {
+      phone: bk.clientPhone,
+      clientName: bk.clientName,
+      delta: 1,
+    });
+    bk.loyaltyStampAwarded = true;
+  }
   saveLocalStore(store);
-  return { booking: bk };
+  return { booking: bk, loyaltyAccount };
 }
 
 export async function adminDeleteBooking(id) {
