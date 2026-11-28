@@ -65,6 +65,7 @@
       <!-- Barra móvil de navegación -->
       <div class="admin-mobile-tabs" id="admin-mobile-tabs">
         <button type="button" class="pill-btn is-active" data-tab="agenda">Agenda</button>
+        <button type="button" class="pill-btn" data-tab="notificaciones">Notificaciones</button>
         <button type="button" class="pill-btn" data-tab="caja">Caja</button>
         <button type="button" class="pill-btn" data-tab="servicios">Servicios</button>
         <button type="button" class="pill-btn" data-tab="equipo">Equipo y Bloqueos</button>
@@ -87,6 +88,9 @@
           <nav class="admin-nav" aria-label="Secciones del panel">
             <button type="button" class="admin-nav__btn is-active" data-tab="agenda">
               Agenda y turnos
+            </button>
+            <button type="button" class="admin-nav__btn" data-tab="notificaciones">
+              Notificaciones
             </button>
             <button type="button" class="admin-nav__btn" data-tab="caja">Caja y métricas</button>
             <button type="button" class="admin-nav__btn" data-tab="servicios">
@@ -157,6 +161,10 @@
               <input class="form-input" type="tel" id="mb-phone" placeholder="11 5555 4444" />
             </div>
             <div class="form-field form-field--full">
+              <label class="form-label" for="mb-email">Email (para recordatorio automático)</label>
+              <input class="form-input" type="email" id="mb-email" placeholder="cliente@gmail.com" />
+            </div>
+            <div class="form-field form-field--full">
               <label class="form-label" for="mb-notes">Nota interna (opcional)</label>
               <input class="form-input" type="text" id="mb-notes" placeholder="Preferencia de corte..." />
             </div>
@@ -170,6 +178,20 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- MODAL VISTA PREVIA DE NOTIFICACIÓN -->
+    <div class="modal-backdrop" id="modal-notify-preview" aria-hidden="true" role="dialog" aria-modal="true">
+      <div class="modal">
+        <div class="modal__header">
+          <div>
+            <h2 class="step-heading" id="np-title" style="margin-bottom: 0.1rem">Vista previa del aviso</h2>
+            <p id="np-meta" style="font-size: 0.82rem; color: var(--ink-light-secondary)"></p>
+          </div>
+          <button type="button" class="modal__close" id="btn-close-np" aria-label="Cerrar">✕</button>
+        </div>
+        <div id="np-body"></div>
       </div>
     </div>
 

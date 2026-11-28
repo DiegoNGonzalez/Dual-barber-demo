@@ -1067,6 +1067,68 @@ section[id] {
   gap: 0.75rem;
 }
 
+.notify-status-box {
+  margin-bottom: 1.35rem;
+  padding: 1rem 1.15rem;
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-dark);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  color: var(--ink-light-secondary);
+}
+
+.notify-status-box__title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+}
+
+.notify-status-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.notify-status-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.notify-preview {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--border-dark);
+  padding-top: 0.65rem;
+}
+
+.notify-preview summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-light);
+  user-select: none;
+}
+
+.notify-preview__body {
+  margin-top: 0.65rem;
+  padding: 0.9rem;
+  background-color: var(--bg-charcoal);
+  border: 1px solid var(--border-dark);
+  border-radius: var(--radius-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--ink-light-secondary);
+}
+
 /* ---- SECCIÓN 3: Equipo & Trabajos Reales ---- */
 .section-charcoal {
   background-color: var(--bg-charcoal);

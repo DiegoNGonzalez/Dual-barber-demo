@@ -1,4 +1,4 @@
-import { addDays, calcCashPrice, getBuenosAiresNow, getDayOfWeek } from './utils.js';
+import { addDays, calcCashPrice, formatARS, formatDateLong, getBuenosAiresNow, getDayOfWeek } from './utils.js';
 
 /**
  * Motor local de respaldo (localStorage) con exactamente la misma lógica
@@ -28,7 +28,7 @@ export function createClientSeed() {
   const d2 = openDates[2] || addDays(d0, 2);
 
   return {
-    version: 2,
+    version: 3,
     settings: {
       brandName: 'Dual Barber',
       tagline: 'Tu estilo, nuestra prioridad.',
@@ -58,6 +58,14 @@ export function createClientSeed() {
       slotIntervalMinutes: 30,
       bookingHorizonDays: 21,
       adminPin: '2026',
+      notifications: {
+        emailEnabled: true,
+        whatsappEnabled: true,
+        sendConfirmation: true,
+        sendReminder: true,
+        reminderHoursBefore: 2,
+        publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+      },
       hours: {
         0: { label: 'Domingo', open: false, start: '11:00', end: '20:00' },
         1: { label: 'Lunes', open: false, start: '11:00', end: '20:00' },
@@ -308,6 +316,52 @@ export function createClientSeed() {
         createdAt: new Date(Date.now() - 10800000).toISOString(),
       },
     ],
+    notifications: [
+      {
+        id: 'ntf-demo-1',
+        bookingId: 'bk-103',
+        bookingCode: 'DUAL-6342',
+        clientName: 'Santiago Morales',
+        channel: 'whatsapp',
+        event: 'confirmation',
+        recipient: '1149087712',
+        subject: 'WhatsApp · Confirmación DUAL-6342',
+        previewText: `¡Hola Santiago Morales! Tu turno en *DUAL BARBER* quedó confirmado ✂️\n• Código: *DUAL-6342*\n• Servicio: Corte y Barba (30 min)\n• Barbero: *Agustín Placente*\n• Fecha y hora: *${formatDateLong(d0)} · 15:30 hs*\n• Dirección: Av. Olazábal 4235 (Villa Urquiza)\n• Valor en local: $21.000 ($18.900 en efectivo · 10% OFF)\n\nTe enviaremos un recordatorio automático 2 horas antes.`,
+        status: 'simulated',
+        provider: 'meta_whatsapp_preview',
+        createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
+      },
+      {
+        id: 'ntf-demo-2',
+        bookingId: 'bk-103',
+        bookingCode: 'DUAL-6342',
+        clientName: 'Santiago Morales',
+        channel: 'email',
+        event: 'confirmation',
+        recipient: 'santi.morales@hotmail.com',
+        subject: 'Turno confirmado en Dual Barber · 15:30 hs (DUAL-6342)',
+        previewText:
+          'Confirmación automática enviada desde Dual Barber con código DUAL-6342, botón de Google Calendar y enlace directo para reprogramar o cancelar hasta 1 hora antes.',
+        status: 'simulated',
+        provider: 'resend_preview',
+        createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
+      },
+      {
+        id: 'ntf-demo-3',
+        bookingId: 'bk-101',
+        bookingCode: 'DUAL-4821',
+        clientName: 'Tomás Ferreyra',
+        channel: 'whatsapp',
+        event: 'reminder',
+        recipient: '1165428910',
+        subject: 'WhatsApp · Recordatorio 2 hs antes (DUAL-4821)',
+        previewText:
+          'Hola Tomás Ferreyra! ✂️ Te recordamos tu turno en *DUAL BARBER* hoy a las *11:30 hs* con *Agustín Placente* (Corte y Barba). Dirección: Av. Olazábal 4235.',
+        status: 'simulated',
+        provider: 'meta_whatsapp_preview',
+        createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
+      },
+    ],
   };
 }
 
@@ -316,13 +370,26 @@ export function loadLocalStore() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      let mutated = false;
       if ((parsed.version || 1) < 2) {
         if (parsed.settings && parsed.settings.slotIntervalMinutes === 15) {
           parsed.settings.slotIntervalMinutes = 30;
         }
         parsed.version = 2;
-        saveLocalStore(parsed);
+        mutated = true;
       }
+      if ((parsed.version || 1) < 3) {
+        const seed = createClientSeed();
+        if (!parsed.settings.notifications) {
+          parsed.settings.notifications = seed.settings.notifications;
+        }
+        if (!Array.isArray(parsed.notifications)) {
+          parsed.notifications = seed.notifications;
+        }
+        parsed.version = 3;
+        mutated = true;
+      }
+      if (mutated) saveLocalStore(parsed);
       return parsed;
     }
   } catch {
@@ -468,4 +535,121 @@ export function localCreateBooking(store, payload, isManual = false) {
   store.bookings.push(booking);
   saveLocalStore(store);
   return booking;
+}
+
+export function localRecordNotifications(store, booking, event = 'confirmation') {
+  const cfg = store.settings.notifications || {
+    emailEnabled: true,
+    whatsappEnabled: true,
+    sendConfirmation: true,
+    sendReminder: true,
+    reminderHoursBefore: 2,
+    publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+  };
+  if (event === 'confirmation' && !cfg.sendConfirmation) return [];
+  if (event === 'reminder' && !cfg.sendReminder) return [];
+  if (!Array.isArray(store.notifications)) store.notifications = [];
+
+  const dateLong = formatDateLong(booking.date);
+  const discount = Number(store.settings.cashDiscountPercent || 10);
+  const hoursBefore = Number(cfg.reminderHoursBefore || 2);
+  const base = (cfg.publicSiteUrl || window.location.origin).replace(/\/+$/, '');
+  const manageUrl = `${base}/?turno=${encodeURIComponent(booking.code)}`;
+
+  let subject = `Turno confirmado en Dual Barber · ${dateLong} ${booking.time} hs (${booking.code})`;
+  let previewText =
+    `¡Hola ${booking.clientName}! Tu turno en *DUAL BARBER* quedó confirmado ✂️\n` +
+    `• Código: *${booking.code}*\n` +
+    `• Servicio: ${booking.serviceName} (${booking.durationMinutes} min)\n` +
+    `• Barbero: *${booking.barberName}*\n` +
+    `• Fecha y hora: *${dateLong} · ${booking.time} hs*\n` +
+    `• Dirección: ${store.settings.address} (Villa Urquiza)\n` +
+    `• Valor en local: ${formatARS(booking.price)} (${formatARS(booking.cashPrice)} en efectivo · ${discount}% OFF)\n\n` +
+    `Te enviaremos un recordatorio automático ${hoursBefore} ${hoursBefore === 1 ? 'hora' : 'horas'} antes.\n` +
+    `Reprogramar o cancelar: ${manageUrl}`;
+
+  if (event === 'reminder') {
+    subject = `Recordatorio: tu turno en Dual Barber es hoy a las ${booking.time} hs (${booking.code})`;
+    previewText =
+      `Hola ${booking.clientName}! ✂️ Te recordamos tu turno en *DUAL BARBER*:\n` +
+      `• Día y hora: *${dateLong} · ${booking.time} hs*\n` +
+      `• Servicio: ${booking.serviceName} con *${booking.barberName}*\n` +
+      `• Dirección: ${store.settings.address} (Villa Urquiza)\n\n` +
+      `Modificar o cancelar hasta ${store.settings.cancelNoticeMinutes} min antes: ${manageUrl}`;
+  } else if (event === 'rescheduled') {
+    subject = `Turno reprogramado · ${dateLong} ${booking.time} hs (${booking.code})`;
+    previewText = `Hola ${booking.clientName}! Actualizamos tu turno *${booking.code}* en *DUAL BARBER* para el *${dateLong} · ${booking.time} hs* con ${booking.barberName}.`;
+  } else if (event === 'cancelled') {
+    subject = `Turno cancelado · Dual Barber (${booking.code})`;
+    previewText = `Hola ${booking.clientName}, confirmamos la cancelación de tu turno *${booking.code}* (${dateLong} ${booking.time} hs) en *DUAL BARBER*.`;
+  }
+
+  const created = [];
+  if (cfg.emailEnabled && booking.clientEmail) {
+    const log = {
+      id: `ntf-${Date.now()}-em-${Math.floor(Math.random() * 1000)}`,
+      bookingId: booking.id,
+      bookingCode: booking.code,
+      clientName: booking.clientName,
+      channel: 'email',
+      event,
+      recipient: booking.clientEmail,
+      subject,
+      previewText,
+      status: 'simulated',
+      provider: 'resend_preview',
+      createdAt: new Date().toISOString(),
+    };
+    store.notifications.unshift(log);
+    created.push(log);
+  }
+
+  if (cfg.whatsappEnabled && booking.clientPhone) {
+    const log = {
+      id: `ntf-${Date.now()}-wa-${Math.floor(Math.random() * 1000)}`,
+      bookingId: booking.id,
+      bookingCode: booking.code,
+      clientName: booking.clientName,
+      channel: 'whatsapp',
+      event,
+      recipient: booking.clientPhone,
+      subject: `WhatsApp · ${event === 'reminder' ? 'Recordatorio' : 'Aviso'} ${booking.code}`,
+      previewText,
+      status: 'simulated',
+      provider: 'meta_whatsapp_preview',
+      createdAt: new Date().toISOString(),
+    };
+    store.notifications.unshift(log);
+    created.push(log);
+  }
+
+  if (event === 'confirmation') booking.confirmationSentAt = new Date().toISOString();
+  if (event === 'reminder') booking.reminderSentAt = new Date().toISOString();
+  saveLocalStore(store);
+  return created;
+}
+
+export function localRunReminderSweep(store) {
+  const cfg = store.settings.notifications || {};
+  if (!cfg.sendReminder) return { checked: 0, sentBookings: 0, logs: [] };
+  const hoursBefore = Math.max(1, Number(cfg.reminderHoursBefore || 2));
+  const windowMs = hoursBefore * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  let sentBookings = 0;
+  const logs = [];
+
+  for (const bk of store.bookings) {
+    if (bk.status !== 'confirmed' || bk.reminderSentAt) continue;
+    const apptMs = Date.parse(`${bk.date}T${bk.time}:00-03:00`);
+    const diff = apptMs - nowMs;
+    if (diff > 10 * 60 * 1000 && diff <= windowMs) {
+      logs.push(...localRecordNotifications(store, bk, 'reminder'));
+      sentBookings++;
+    }
+  }
+  return {
+    checked: store.bookings.filter((b) => b.status === 'confirmed').length,
+    sentBookings,
+    logs,
+  };
 }

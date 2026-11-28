@@ -4,6 +4,7 @@ import {
   localComputeOpenStatus,
   localCreateBooking,
   localGetAvailability,
+  localRecordNotifications,
   saveLocalStore,
 } from './seed-client.js';
 import { getBuenosAiresNow } from './utils.js';
@@ -103,7 +104,9 @@ export async function createBooking(payload) {
     return serverFetch('/api/bookings', { method: 'POST', body: JSON.stringify(payload) });
   }
   const store = loadLocalStore();
-  return { booking: localCreateBooking(store, payload, false) };
+  const booking = localCreateBooking(store, payload, false);
+  const notifications = localRecordNotifications(store, booking, 'confirmation');
+  return { booking, notifications };
 }
 
 export async function lookupBookings(query) {
@@ -144,7 +147,9 @@ export async function rescheduleBooking(code, payload) {
   bk.barberId = barber.id;
   bk.barberName = barber.name;
   bk.modificationsCount = (bk.modificationsCount || 0) + 1;
+  bk.reminderSentAt = null;
   saveLocalStore(store);
+  localRecordNotifications(store, bk, 'rescheduled');
   return { booking: bk };
 }
 
@@ -157,6 +162,7 @@ export async function cancelBooking(code) {
   if (!bk) throw new Error('Reserva no encontrada.');
   bk.status = 'cancelled';
   saveLocalStore(store);
+  localRecordNotifications(store, bk, 'cancelled');
   return { booking: bk };
 }
 
@@ -203,6 +209,12 @@ export async function getAdminState() {
   const store = loadLocalStore();
   return {
     ...store,
+    notifications: store.notifications || [],
+    notificationProviders: {
+      emailConfigured: false,
+      emailFrom: 'Dual Barber <turnos@dualbarber.ar>',
+      whatsappConfigured: false,
+    },
     googlePlacesConfigured: false,
     serverTime: getBuenosAiresNow(),
   };
@@ -382,6 +394,28 @@ export async function adminSyncGoogleReviews() {
   throw new Error(
     'La sincronización automática con Google Places API requiere el servidor Node.js activo y GOOGLE_PLACES_API_KEY en .env.'
   );
+}
+
+export async function adminSendReminder(bookingId) {
+  if (!useLocalMode) {
+    return serverFetch(`/api/admin/bookings/${encodeURIComponent(bookingId)}/remind`, {
+      method: 'POST',
+    });
+  }
+  const store = loadLocalStore();
+  const bk = store.bookings.find((b) => b.id === bookingId);
+  if (!bk) throw new Error('Turno no encontrado.');
+  const notifications = localRecordNotifications(store, bk, 'reminder');
+  return { ok: true, notifications };
+}
+
+export async function adminRunReminderSweep() {
+  if (!useLocalMode) {
+    return serverFetch('/api/admin/notifications/run-reminders', { method: 'POST' });
+  }
+  const store = loadLocalStore();
+  const { localRunReminderSweep } = await import('./seed-client.js');
+  return localRunReminderSweep(store);
 }
 
 export async function adminImportBackup(data) {

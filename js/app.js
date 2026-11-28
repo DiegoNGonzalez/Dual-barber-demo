@@ -37,6 +37,7 @@ const state = {
   availability: null,
   loadingSlots: false,
   confirmedBooking: null,
+  lastNotifications: [],
   reschedulingCode: null,
   rescheduleDate: null,
   rescheduleTime: null,
@@ -72,6 +73,12 @@ async function init() {
     renderLocationAndHours();
     renderBookingStep();
     updateSummary();
+
+    // Si el cliente entra desde el link del mail o WhatsApp (?turno=DUAL-XXXX), abrir Mis Turnos
+    const urlCode = new URLSearchParams(window.location.search).get('turno');
+    if (urlCode) {
+      openMyBookingsModal(urlCode);
+    }
   } catch (err) {
     console.error(err);
     showToast('No pudimos cargar los datos de la barbería. Intentá recargar.', 'error');
@@ -744,9 +751,14 @@ async function loadSlotsForSelectedDate() {
 }
 
 function renderStep4ClientForm(container) {
+  const ntf = state.settings.notifications || {};
+  const remH = Number(ntf.reminderHoursBefore || 2);
   container.innerHTML = `
     <h3 class="step-heading">4. Tus datos para reservar</h3>
-    <p class="step-sub">No necesitás crear cuenta ni pagar por adelantado. Abonás directamente en el local.</p>
+    <p class="step-sub">
+      Sin crear cuenta ni seña previa. Te enviamos la confirmación al instante y un recordatorio
+      automático ${remH} ${remH === 1 ? 'hora' : 'horas'} antes desde Dual Barber.
+    </p>
 
     <form id="booking-confirm-form">
       <div class="form-grid">
@@ -759,8 +771,8 @@ function renderStep4ClientForm(container) {
           <input class="form-input" id="client-phone" name="clientPhone" type="tel" placeholder="Ej. 11 5432 8899" required />
         </div>
         <div class="form-field form-field--full">
-          <label class="form-label" for="client-email">Email (opcional)</label>
-          <input class="form-input" id="client-email" name="clientEmail" type="email" placeholder="Para tener registro de tu turno" />
+          <label class="form-label" for="client-email">Email (para confirmación y recordatorio) *</label>
+          <input class="form-input" id="client-email" name="clientEmail" type="email" placeholder="tuemail@gmail.com" required />
         </div>
         <div class="form-field form-field--full">
           <label class="form-label" for="client-notes">Aclaración para el barbero (opcional)</label>
@@ -788,7 +800,7 @@ function renderStep4ClientForm(container) {
 
     try {
       const fd = new FormData(form);
-      const { booking } = await createBooking({
+      const res = await createBooking({
         serviceId: state.selectedServiceId,
         barberId: state.selectedBarberId,
         date: state.selectedDate,
@@ -798,10 +810,11 @@ function renderStep4ClientForm(container) {
         clientEmail: fd.get('clientEmail'),
         notes: fd.get('notes'),
       });
-      state.confirmedBooking = booking;
+      state.confirmedBooking = res.booking;
+      state.lastNotifications = res.notifications || [];
       updateStepTabs();
       renderBookingStep();
-      showToast(`¡Turno confirmado! Código ${booking.code}`, 'success');
+      showToast(`¡Turno confirmado! Código ${res.booking.code}`, 'success');
     } catch (err) {
       showToast(err.message || 'No pudimos confirmar el turno.', 'error');
       submitBtn.disabled = false;
@@ -813,18 +826,44 @@ function renderStep4ClientForm(container) {
 function renderReceipt(container) {
   const bk = state.confirmedBooking;
   const s = state.settings;
-  const waText = `Hola Dual Barber! Acabo de reservar mi turno online:\n• Código: ${bk.code}\n• Servicio: ${bk.serviceName}\n• Profesional: ${bk.barberName}\n• Día y hora: ${formatDateLong(
-    bk.date
-  )} a las ${bk.time} hs\n• Nombre: ${bk.clientName}`;
-  const waUrl = buildWhatsAppUrl(s.whatsappPrimary, waText);
+  const ntf = s.notifications || { emailEnabled: true, whatsappEnabled: true, sendReminder: true, reminderHoursBefore: 2 };
+  const remH = Number(ntf.reminderHoursBefore || 2);
   const gcalUrl = buildGoogleCalendarUrl(bk, s);
+
+  const emailLog = state.lastNotifications.find((n) => n.channel === 'email');
+  const waLog = state.lastNotifications.find((n) => n.channel === 'whatsapp');
+  const samplePreview = (waLog || emailLog)?.previewText || '';
+  const isDemoPreview = state.lastNotifications.some((n) => n.status === 'simulated');
+
+  const statusItems = [];
+  if (ntf.emailEnabled && bk.clientEmail) {
+    statusItems.push(
+      `<li><span style="color: var(--status-success)">✓</span> <span>Confirmación por <strong>Email</strong> enviada a <strong>${esc(
+        bk.clientEmail
+      )}</strong>${emailLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
+    );
+  }
+  if (ntf.whatsappEnabled && bk.clientPhone) {
+    statusItems.push(
+      `<li><span style="color: var(--status-success)">✓</span> <span>Confirmación por <strong>WhatsApp</strong> de Dual Barber enviada al <strong>${esc(
+        bk.clientPhone
+      )}</strong>${waLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
+    );
+  }
+  if (ntf.sendReminder) {
+    statusItems.push(
+      `<li><span style="color: var(--accent)">⏱</span> <span><strong>Recordatorio automático</strong> programado <strong>${remH} ${
+        remH === 1 ? 'hora' : 'horas'
+      } antes</strong> de tu turno.</span></li>`
+    );
+  }
 
   container.innerHTML = `
     <div class="receipt-card">
       <span class="status-pill status-pill--confirmed">Turno confirmado</span>
-      <h3 class="step-heading" style="margin-top: 0.75rem">¡Te esperamos, ${esc(bk.clientName)}!</h3>
+      <h3 class="step-heading" style="margin-top: 0.75rem">¡Listo, ${esc(bk.clientName)}! Ya tenés tu turno</h3>
       <p style="font-size: 0.9rem; color: var(--ink-light-secondary)">
-        Guardá tu código de reserva por si necesitás modificar o cancelar el turno.
+        No tenés que avisarnos nada: tu reserva ya entró en la agenda de ${esc(bk.barberName)}.
       </p>
       <div class="receipt-code tabular-nums">${esc(bk.code)}</div>
 
@@ -851,15 +890,34 @@ function renderReceipt(container) {
         </div>
       </div>
 
+      ${
+        statusItems.length > 0
+          ? `<div class="notify-status-box">
+              <div class="notify-status-box__title">Avisos automáticos · Dual Barber → Cliente</div>
+              <ul class="notify-status-list">${statusItems.join('')}</ul>
+              ${
+                samplePreview
+                  ? `<details class="notify-preview">
+                      <summary>Ver vista previa del mensaje que recibe el cliente${
+                        isDemoPreview ? ' (simulación demo)' : ''
+                      }</summary>
+                      <div class="notify-preview__body">${esc(samplePreview)}</div>
+                    </details>`
+                  : ''
+              }
+            </div>`
+          : ''
+      }
+
       <div class="receipt-actions">
-        <a href="${esc(waUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn--accent btn--sm">
-          Enviar comprobante por WhatsApp
-        </a>
-        <a href="${esc(gcalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn--outline-light btn--sm">
+        <a href="${esc(gcalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn--accent btn--sm">
           Agregar a Google Calendar
         </a>
         <button type="button" class="btn btn--outline-light btn--sm" id="btn-download-ics">
           Descargar .ics
+        </button>
+        <button type="button" class="btn btn--outline-light btn--sm" id="btn-manage-this-booking">
+          Gestionar / reprogramar
         </button>
         <button type="button" class="btn btn--ghost btn--sm" id="btn-new-booking">
           Agendar otro turno
@@ -869,8 +927,12 @@ function renderReceipt(container) {
   `;
 
   container.querySelector('#btn-download-ics').addEventListener('click', () => downloadICS(bk, s));
+  container.querySelector('#btn-manage-this-booking').addEventListener('click', () => {
+    openMyBookingsModal(bk.code);
+  });
   container.querySelector('#btn-new-booking').addEventListener('click', () => {
     state.confirmedBooking = null;
+    state.lastNotifications = [];
     state.selectedTime = null;
     goToStep(1);
   });
@@ -884,7 +946,7 @@ function setupMyBookingsModal() {
   const openBtn = document.getElementById('btn-open-my-bookings');
   const closeBtn = document.getElementById('btn-close-my-bookings');
 
-  openBtn.addEventListener('click', openMyBookingsModal);
+  openBtn.addEventListener('click', () => openMyBookingsModal());
   closeBtn.addEventListener('click', closeMyBookingsModal);
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) closeMyBookingsModal();
@@ -898,14 +960,15 @@ function setupMyBookingsModal() {
   });
 }
 
-function openMyBookingsModal() {
+function openMyBookingsModal(prefillCode = '') {
   const backdrop = document.getElementById('modal-my-bookings');
   backdrop.classList.add('is-open');
   backdrop.setAttribute('aria-hidden', 'false');
-  if (state.confirmedBooking) {
+  const targetCode = prefillCode || state.confirmedBooking?.code || '';
+  if (targetCode) {
     const inp = document.getElementById('lookup-input');
-    inp.value = state.confirmedBooking.code;
-    runLookup(state.confirmedBooking.code);
+    inp.value = targetCode;
+    runLookup(targetCode);
   }
 }
 

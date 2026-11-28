@@ -11,6 +11,8 @@ import {
   adminImportBackup,
   adminLogin,
   adminResetDemo,
+  adminRunReminderSweep,
+  adminSendReminder,
   adminSyncGoogleReviews,
   adminUpdateBarber,
   adminUpdateBooking,
@@ -51,6 +53,7 @@ async function init() {
   setupLoginForm();
   setupNavigation();
   setupManualBookingModal();
+  setupNotifyPreviewModal();
 
   if (getAdminToken()) {
     try {
@@ -132,6 +135,9 @@ function renderCurrentTab() {
   switch (adminState.activeTab) {
     case 'agenda':
       renderAgendaTab(main);
+      break;
+    case 'notificaciones':
+      renderNotificationsTab(main);
       break;
     case 'caja':
       renderCajaTab(main);
@@ -319,6 +325,29 @@ function renderAgendaTab(container) {
     });
   });
 
+  container.querySelectorAll('[data-send-reminder]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.sendReminder;
+      btn.disabled = true;
+      btn.textContent = 'Enviando...';
+      try {
+        const res = await adminSendReminder(id);
+        const count = (res.notifications || []).length;
+        showToast(
+          count > 0
+            ? `Recordatorio enviado desde Dual Barber (${count} ${count === 1 ? 'canal' : 'canales'}).`
+            : 'No hay canales activos o faltan datos de contacto en este turno.',
+          count > 0 ? 'success' : 'info'
+        );
+        await refreshState();
+      } catch (err) {
+        showToast(err.message || 'Error enviando recordatorio.', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Recordar ahora';
+      }
+    });
+  });
+
   container.querySelectorAll('[data-delete-bk]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('¿Eliminar este turno del registro?')) return;
@@ -348,6 +377,11 @@ function renderAgendaRow(bk, settings) {
           <span>${esc(bk.clientName)}</span>
           <span class="status-pill status-pill--${esc(bk.status)}">${esc(statusLabel(bk.status))}</span>
           <span style="font-size: 0.76rem; color: var(--ink-light-muted)" class="tabular-nums">${esc(bk.code)}</span>
+          ${
+            bk.reminderSentAt
+              ? `<span style="font-size: 0.72rem; color: var(--status-success)">✓ Recordatorio enviado</span>`
+              : ''
+          }
         </div>
         <div class="agenda-item__meta">
           <strong>${esc(bk.serviceName)}</strong> (${bk.durationMinutes} min) · Barbero: <strong>${esc(
@@ -373,13 +407,11 @@ function renderAgendaRow(bk, settings) {
 
       <div class="agenda-item__actions">
         ${
-          waLink
-            ? `<a href="${esc(waLink)}" target="_blank" rel="noopener noreferrer" class="btn btn--outline-light btn--sm">WhatsApp</a>`
-            : ''
-        }
-        ${
           bk.status === 'confirmed' || bk.status === 'in_progress'
             ? `
+              <button type="button" class="btn btn--outline-light btn--sm" data-send-reminder="${esc(bk.id)}">
+                Recordar ahora
+              </button>
               <button type="button" class="btn btn--accent btn--sm" data-checkout-cash="${esc(
                 bk.id
               )}" data-amount="${cashAmount}">
@@ -395,12 +427,221 @@ function renderAgendaRow(bk, settings) {
               )}" data-set-status="cancelled">Cancelar</button>
             `
             : `
+              ${
+                waLink
+                  ? `<a href="${esc(waLink)}" target="_blank" rel="noopener noreferrer" class="btn btn--outline-light btn--sm">Chat WA</a>`
+                  : ''
+              }
               <button type="button" class="btn btn--ghost btn--sm" data-delete-bk="${esc(bk.id)}">Eliminar</button>
             `
         }
       </div>
     </div>
   `;
+}
+
+// ==========================================
+// TAB: NOTIFICACIONES AUTOMÁTICAS (BARBERÍA -> CLIENTE)
+// ==========================================
+function renderNotificationsTab(container) {
+  const { settings, notifications = [], notificationProviders = {} } = adminState.data;
+  const ntf = settings.notifications || {
+    emailEnabled: true,
+    whatsappEnabled: true,
+    sendConfirmation: true,
+    sendReminder: true,
+    reminderHoursBefore: 2,
+    publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+  };
+
+  const eventLabel = (ev) => {
+    switch (ev) {
+      case 'confirmation':
+        return 'Confirmación';
+      case 'reminder':
+        return 'Recordatorio';
+      case 'rescheduled':
+        return 'Reprogramación';
+      case 'cancelled':
+        return 'Cancelación';
+      default:
+        return ev;
+    }
+  };
+
+  const statusBadge = (st) => {
+    if (st === 'sent') return `<span class="status-pill status-pill--confirmed">Enviado</span>`;
+    if (st === 'failed') return `<span class="status-pill status-pill--cancelled">Error</span>`;
+    return `<span class="status-pill status-pill--completed">Vista previa demo</span>`;
+  };
+
+  container.innerHTML = `
+    <div class="admin-topbar">
+      <div>
+        <h1>Notificaciones automáticas</h1>
+        <p class="admin-topbar__sub">
+          Confirmaciones y recordatorios enviados desde Dual Barber hacia el cliente por Email (Resend) y WhatsApp oficial (Meta).
+        </p>
+      </div>
+      <button type="button" class="btn btn--accent btn--sm" id="btn-run-reminder-sweep">
+        Ejecutar recordatorios pendientes ahora
+      </button>
+    </div>
+
+    <div class="admin-grid-2">
+      <div class="admin-card">
+        <div class="admin-card__title">
+          <span>Email automático (Resend)</span>
+          <span class="status-pill ${
+            notificationProviders.emailConfigured ? 'status-pill--confirmed' : 'status-pill--completed'
+          }">${notificationProviders.emailConfigured ? 'Conectado' : 'Modo vista previa'}</span>
+        </div>
+        <p style="font-size: 0.84rem; color: var(--ink-light-secondary); line-height: 1.55">
+          ${
+            notificationProviders.emailConfigured
+              ? `Activo desde <strong>${esc(notificationProviders.emailFrom)}</strong>. Los clientes reciben confirmación HTML + recordatorio automático.`
+              : 'Plan gratuito hasta 3.000 mails/mes. En producción solo se carga <code>RESEND_API_KEY</code> en el archivo <code>.env</code> del servidor.'
+          }
+        </p>
+      </div>
+
+      <div class="admin-card">
+        <div class="admin-card__title">
+          <span>WhatsApp oficial (Meta Cloud API)</span>
+          <span class="status-pill ${
+            notificationProviders.whatsappConfigured ? 'status-pill--confirmed' : 'status-pill--completed'
+          }">${notificationProviders.whatsappConfigured ? 'Conectado' : 'Modo vista previa'}</span>
+        </div>
+        <p style="font-size: 0.84rem; color: var(--ink-light-secondary); line-height: 1.55">
+          ${
+            notificationProviders.whatsappConfigured
+              ? 'Conectado al número oficial de WhatsApp Business de Dual Barber sin riesgo de bloqueos.'
+              : 'Envía avisos oficiales desde el número de la barbería. En producción se cargan <code>WHATSAPP_ACCESS_TOKEN</code> y <code>WHATSAPP_PHONE_NUMBER_ID</code> en <code>.env</code>.'
+          }
+        </p>
+      </div>
+    </div>
+
+    <form class="admin-card" id="notifications-config-form">
+      <h2 class="admin-card__title">Reglas de envío automático</h2>
+      <div class="form-grid">
+        <div class="form-field">
+          <label class="form-label">Anticipación del recordatorio automático</label>
+          <select class="form-input" name="reminderHoursBefore">
+            ${[1, 2, 3, 12, 24]
+              .map(
+                (h) =>
+                  `<option value="${h}" ${Number(ntf.reminderHoursBefore || 2) === h ? 'selected' : ''}>${h} ${
+                    h === 1 ? 'hora' : 'horas'
+                  } antes del turno</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label class="form-label">URL pública del sitio (para botón Reprogramar)</label>
+          <input class="form-input" name="publicSiteUrl" value="${esc(
+            ntf.publicSiteUrl || 'https://diegongonzalez.github.io/Dual-barber'
+          )}" />
+        </div>
+        <div class="form-field form-field--full" style="display: flex; flex-wrap: wrap; gap: 1.3rem; flex-direction: row; padding-top: 0.35rem; font-size: 0.86rem">
+          <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+            <input type="checkbox" name="emailEnabled" ${ntf.emailEnabled ? 'checked' : ''} /> Canal Email activo
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+            <input type="checkbox" name="whatsappEnabled" ${ntf.whatsappEnabled ? 'checked' : ''} /> Canal WhatsApp activo
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+            <input type="checkbox" name="sendConfirmation" ${ntf.sendConfirmation ? 'checked' : ''} /> Confirmación al instante
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer">
+            <input type="checkbox" name="sendReminder" ${ntf.sendReminder ? 'checked' : ''} /> Recordatorio automático antes del turno
+          </label>
+        </div>
+      </div>
+      <div style="margin-top: 1.1rem">
+        <button type="submit" class="btn btn--primary btn--sm">Guardar reglas de notificación</button>
+      </div>
+    </form>
+
+    <div class="admin-card">
+      <h2 class="admin-card__title">Historial de avisos enviados (${notifications.length})</h2>
+      ${
+        notifications.length === 0
+          ? `<p style="font-size: 0.86rem; color: var(--ink-light-muted)">Todavía no se enviaron notificaciones. Agendá un turno o tocá “Recordar ahora” desde la Agenda.</p>`
+          : `<div class="agenda-list">
+              ${notifications
+                .map(
+                  (n) => `
+                  <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.9rem; padding: 0.95rem 1.05rem; background: var(--bg-surface); border: 1px solid var(--border-dark); border-radius: var(--radius-xs)">
+                    <div style="min-width: 0; flex: 1">
+                      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem">
+                        <strong>${esc(n.clientName)}</strong>
+                        <span style="font-size: 0.74rem; padding: 0.18rem 0.5rem; border-radius: 3px; background: var(--bg-obsidian); border: 1px solid var(--border-dark); color: var(--accent); font-weight: 700; text-transform: uppercase">${
+                          n.channel === 'email' ? 'Email' : 'WhatsApp'
+                        }</span>
+                        <span style="font-size: 0.78rem; color: var(--ink-light-secondary)">${esc(
+                          eventLabel(n.event)
+                        )} · <span class="tabular-nums">${esc(n.bookingCode)}</span></span>
+                        ${statusBadge(n.status)}
+                      </div>
+                      <div style="font-size: 0.82rem; color: var(--ink-light-muted); margin-top: 0.25rem">
+                        Para: <strong style="color: var(--ink-light-secondary)">${esc(n.recipient)}</strong>
+                        · ${esc(n.subject)}
+                      </div>
+                      ${
+                        n.error
+                          ? `<div style="font-size: 0.78rem; color: #e6887c; margin-top: 0.25rem">${esc(n.error)}</div>`
+                          : ''
+                      }
+                    </div>
+                    <button type="button" class="btn btn--outline-light btn--sm" data-preview-ntf="${esc(n.id)}">
+                      Ver mensaje
+                    </button>
+                  </div>
+                `
+                )
+                .join('')}
+            </div>`
+      }
+    </div>
+  `;
+
+  container.querySelector('#notifications-config-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const fd = new FormData(form);
+    await adminUpdateSettings({
+      notifications: {
+        emailEnabled: form.querySelector('[name="emailEnabled"]').checked,
+        whatsappEnabled: form.querySelector('[name="whatsappEnabled"]').checked,
+        sendConfirmation: form.querySelector('[name="sendConfirmation"]').checked,
+        sendReminder: form.querySelector('[name="sendReminder"]').checked,
+        reminderHoursBefore: Number(fd.get('reminderHoursBefore') || 2),
+        publicSiteUrl: String(fd.get('publicSiteUrl') || '').trim(),
+      },
+    });
+    showToast('Reglas de notificaciones actualizadas.', 'success');
+    await refreshState();
+  });
+
+  container.querySelector('#btn-run-reminder-sweep').addEventListener('click', async () => {
+    const res = await adminRunReminderSweep();
+    showToast(
+      res.sentBookings > 0
+        ? `Se dispararon recordatorios automáticos para ${res.sentBookings} turno(s) próximos.`
+        : `Revisados ${res.checked} turnos confirmados: ninguno está dentro de la ventana de ${ntf.reminderHoursBefore || 2} hs sin recordar.`,
+      res.sentBookings > 0 ? 'success' : 'info'
+    );
+    await refreshState();
+  });
+
+  container.querySelectorAll('[data-preview-ntf]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const n = notifications.find((x) => x.id === btn.dataset.previewNtf);
+      if (n) openNotifyPreviewModal(n);
+    });
+  });
 }
 
 // ==========================================
@@ -1352,6 +1593,7 @@ function setupManualBookingModal() {
         time,
         clientName: document.getElementById('mb-name').value,
         clientPhone: document.getElementById('mb-phone').value,
+        clientEmail: document.getElementById('mb-email').value,
         notes: document.getElementById('mb-notes').value,
       });
       close();
@@ -1387,6 +1629,40 @@ function openManualBookingModal() {
   backdrop.classList.add('is-open');
   backdrop.setAttribute('aria-hidden', 'false');
   window.__reloadManualSlots();
+}
+
+function setupNotifyPreviewModal() {
+  const backdrop = document.getElementById('modal-notify-preview');
+  const close = () => {
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+  };
+  document.getElementById('btn-close-np').addEventListener('click', close);
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+}
+
+function openNotifyPreviewModal(n) {
+  document.getElementById('np-title').textContent =
+    n.channel === 'email' ? 'Vista previa del Email (Resend)' : 'Vista previa de WhatsApp (Meta API)';
+  document.getElementById('np-meta').textContent = `Para: ${n.recipient} · ${n.subject}`;
+  const body = document.getElementById('np-body');
+
+  if (n.channel === 'email' && n.htmlPreview) {
+    body.innerHTML = `<iframe title="Vista previa del email" sandbox="" style="width:100%;height:420px;border:1px solid var(--border-dark);border-radius:6px;background:#121211"></iframe>`;
+    body.querySelector('iframe').srcdoc = n.htmlPreview;
+  } else {
+    body.innerHTML = `
+      <div class="notify-preview__body" style="margin-top:0;font-size:0.88rem">${esc(
+        n.previewText || n.subject
+      )}</div>
+    `;
+  }
+
+  const backdrop = document.getElementById('modal-notify-preview');
+  backdrop.classList.add('is-open');
+  backdrop.setAttribute('aria-hidden', 'false');
 }
 
 init();
