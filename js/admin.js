@@ -27,6 +27,7 @@ import {
   setAdminToken,
 } from './api.js';
 import {
+  ICONS,
   addDays,
   buildWhatsAppUrl,
   calcCashPrice,
@@ -452,12 +453,12 @@ function renderAgendaRow(bk, settings) {
           <span style="font-size: 0.76rem; color: var(--ink-light-muted)" class="tabular-nums">${esc(bk.code)}</span>
           ${
             bk.reminderSentAt
-              ? `<span style="font-size: 0.72rem; color: var(--status-success)">✓ Recordatorio enviado</span>`
+              ? `<span style="font-size: 0.72rem; color: var(--status-success)">${ICONS.check(12)} Recordatorio enviado</span>`
               : ''
           }
           ${
             bk.loyaltyStampAwarded
-              ? `<span style="font-size: 0.72rem; color: var(--accent)">★ Sello acreditado</span>`
+              ? `<span style="font-size: 0.72rem; color: var(--accent)">${ICONS.star(12, true)} Sello acreditado</span>`
               : ''
           }
         </div>
@@ -1608,7 +1609,7 @@ function renderConfigTab(container) {
             )}" data-featured="${r.featured ? '1' : '0'}">
                 ${r.featured ? 'Destacada' : 'Oculta'}
               </button>
-              <button type="button" class="btn btn--danger btn--sm" data-del-rev="${esc(r.id)}">✕</button>
+              <button type="button" class="btn btn--danger btn--sm" data-del-rev="${esc(r.id)}" aria-label="Eliminar reseña">${ICONS.x(14)}</button>
             </div>
           </div>
         `
