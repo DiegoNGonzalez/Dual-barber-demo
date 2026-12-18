@@ -28,13 +28,15 @@ export function createClientSeed() {
   const d2 = openDates[2] || addDays(d0, 2);
 
   return {
-    version: 4,
+    version: 5,
     settings: {
       brandName: 'Dual Barber',
-      tagline: 'Tu estilo, nuestra prioridad.',
-      heroHeadline: 'Precisión en cada corte. Experiencia en cada visita.',
+      tagline: 'Corte y barba en Villa Urquiza',
+      heroHeadline: 'Corte y barba en Villa Urquiza',
       aboutText:
-        'En DUAL BARBER buscamos que cada visita sea una experiencia. Disfrutá de un servicio personalizado, atención de calidad y un espacio pensado para que te sientas cómodo desde que entrás hasta que salís. Te ves bien, te sentís mejor.',
+        'Somos Agus y Lucho. En Dual Barber te asesoramos según tu estilo, nos tomamos el tiempo para cada detalle y hacemos que el rato en la silla se disfrute. Salís bien, te sentís mejor.',
+      teamText:
+        'Agus y Lucho trabajan codo a codo desde hace años. Ya sea que vengas con una idea clara o no sepas bien qué hacerte, te asesoramos para que encuentres el corte que mejor te queda.',
       address: 'Av. Olazábal 4235',
       addressReference: 'Entre Mariano Acha y Donado · Villa Urquiza, CABA',
       postalCode: 'C1430BQI',
@@ -64,7 +66,7 @@ export function createClientSeed() {
         sendConfirmation: true,
         sendReminder: true,
         reminderHoursBefore: 2,
-        publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+        publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber-demo',
       },
       loyalty: {
         enabled: true,
@@ -94,8 +96,8 @@ export function createClientSeed() {
         loyaltyEligible: true,
         badge: 'Más elegido',
         description:
-          'Servicio completo de corte de pelo personalizado a tu estilo, degradado limpio y terminación a navaja.',
-        includes: ['Asesoramiento de estilo', 'Corte a tijera y máquina', 'Terminación y peinado'],
+          'Corte pensado para tu estilo y tipo de pelo, con degradado prolijo y terminación a navaja.',
+        includes: ['Asesoramiento', 'Tijera y máquina', 'Terminación y peinado'],
         image: 'assets/work-fade-1.png',
         active: true,
         order: 1,
@@ -109,8 +111,8 @@ export function createClientSeed() {
         loyaltyEligible: true,
         badge: 'Combo completo',
         description:
-          'Servicio completo de corte de pelo a tu estilo combinado con perfilado y definición de barba bien prolijo.',
-        includes: ['Corte de cabello completo', 'Perfilado y rebaje de barba', 'Definición de líneas'],
+          'El combo clásico: corte a medida más rebaje, perfilado y definición de barba bien prolija.',
+        includes: ['Corte completo', 'Rebaje y perfilado', 'Definición a navaja'],
         image: 'assets/work-fade-2.png',
         active: true,
         order: 2,
@@ -124,8 +126,8 @@ export function createClientSeed() {
         loyaltyEligible: false,
         badge: 'Express',
         description:
-          'Servicio completo de mantenimiento, rebaje simétrico y perfilado de barba bien prolijo.',
-        includes: ['Diseño según tu rostro', 'Perfilado de mejillas y cuello', 'Terminación prolija'],
+          'Mantenimiento, rebaje parejo y líneas bien definidas para que la barba quede impecable.',
+        includes: ['Diseño según tu rostro', 'Perfilado de mejillas y cuello', 'Terminación a navaja'],
         image: 'assets/beard-detail.jpg',
         active: true,
         order: 3,
@@ -136,7 +138,7 @@ export function createClientSeed() {
         id: 'barber-agustin',
         name: 'Agustín Placente',
         nickname: 'Agus',
-        role: 'Co-fundador & Master Barber',
+        role: 'Barbero · Co-fundador',
         specialty: 'Fades precisos, cortes clásicos y asesoramiento personalizado.',
         rating: 5.0,
         reviewCount: 42,
@@ -150,7 +152,7 @@ export function createClientSeed() {
         id: 'barber-luciano',
         name: 'Luciano Bersaggi',
         nickname: 'Lucho',
-        role: 'Co-fundador & Master Barber',
+        role: 'Barbero · Co-fundador',
         specialty: 'Degradados modernos, texturas urbanas y perfilado de barba.',
         rating: 5.0,
         reviewCount: 39,
@@ -497,6 +499,47 @@ export function loadLocalStore() {
         parsed.version = 4;
         mutated = true;
       }
+      if ((parsed.version || 1) < 5) {
+        const seed = createClientSeed();
+        if (parsed.settings) {
+          if (
+            !parsed.settings.aboutText ||
+            parsed.settings.aboutText.includes('En Dual Barber combinamos')
+          ) {
+            parsed.settings.aboutText = seed.settings.aboutText;
+          }
+          if (!parsed.settings.teamText) {
+            parsed.settings.teamText = seed.settings.teamText;
+          }
+          parsed.settings.tagline = seed.settings.tagline;
+          parsed.settings.heroHeadline = seed.settings.heroHeadline;
+          if (
+            parsed.settings.notifications &&
+            (!parsed.settings.notifications.publicSiteUrl ||
+              parsed.settings.notifications.publicSiteUrl.endsWith('/Dual-barber'))
+          ) {
+            parsed.settings.notifications.publicSiteUrl =
+              seed.settings.notifications.publicSiteUrl;
+          }
+        }
+        const seedServicesById = Object.fromEntries(
+          (seed.services || []).map((s) => [s.id, s])
+        );
+        for (const srv of parsed.services || []) {
+          const fresh = seedServicesById[srv.id];
+          if (fresh) {
+            srv.description = fresh.description;
+            srv.includes = fresh.includes;
+          }
+        }
+        for (const barber of parsed.barbers || []) {
+          if (barber.role === 'Co-fundador & Master Barber') {
+            barber.role = 'Barbero · Co-fundador';
+          }
+        }
+        parsed.version = 5;
+        mutated = true;
+      }
       if (mutated) saveLocalStore(parsed);
       return parsed;
     }
@@ -528,7 +571,7 @@ export function localComputeOpenStatus(settings) {
     const start = parseTime(h.start);
     const end = parseTime(h.end);
     if (now.minutesNow >= start && now.minutesNow < end) {
-      return { isOpen: true, label: `Abierto ahora · Hasta las ${h.end} hs` };
+      return { isOpen: true, label: `Abierto · Hasta las ${h.end} hs` };
     }
     if (now.minutesNow < start) {
       return { isOpen: false, label: `Hoy abrimos a las ${h.start} hs` };

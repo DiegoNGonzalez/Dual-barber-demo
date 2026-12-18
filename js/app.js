@@ -95,23 +95,23 @@ function renderLoyaltyCardMarkup(loyalty, { compact = false, isSample = false } 
   const nextStep = stamps + 1;
   const cycles = Number(loyalty?.completedCycles || 0);
   const holder = isSample
-    ? 'Ejemplo visual · Ingresá tu WhatsApp'
+    ? 'Así se ve tu tarjeta · Probá con tu WhatsApp'
     : loyalty?.clientName
     ? `${loyalty.clientName}${cycles > 0 ? ` · ${cycles} ${cycles === 1 ? 'ciclo' : 'ciclos'}` : ''}`
-    : 'Tarjeta Dual nueva · Lista para sumar';
+    : 'Tarjeta nueva · Lista para arrancar';
 
-  let footText = 'Cada Corte o Corte y Barba suma 1 sello al completarse.';
+  let footText = 'Cada Corte o Corte y Barba suma 1 sello cuando venís al local.';
   if (!isSample) {
     if (nextStep === 5) {
-      footText = 'Tu próximo corte elegible tiene 50% OFF';
+      footText = 'Tu próximo corte tiene 50% OFF';
     } else if (nextStep === 10) {
-      footText = 'Tu próximo corte elegible es GRATIS ($0)';
+      footText = 'Tu próximo corte es GRATIS ($0)';
     } else if (stamps < 4) {
       const falta = 5 - nextStep;
       footText = `Te ${falta === 1 ? 'falta 1 corte' : `faltan ${falta} cortes`} para el 50% OFF.`;
     } else {
       const falta = 10 - nextStep;
-      footText = `Te ${falta === 1 ? 'falta 1 corte' : `faltan ${falta} cortes`} para tu corte GRATIS.`;
+      footText = `Te ${falta === 1 ? 'falta 1 corte' : `faltan ${falta} cortes`} para tu corte gratis.`;
     }
   }
 
@@ -182,17 +182,17 @@ function setupLoyaltyShowcase() {
       preview.innerHTML = renderLoyaltyCardMarkup(loyalty, { isSample: false });
       if (!loyalty.found) {
         feedback.textContent =
-          'Todavía no tenés sellos registrados con este número. Al completar tu próximo Corte o Corte y Barba sumás tu 1° sello automáticamente.';
+          'Todavía no tenés sellos con este número. En tu próximo corte sumás el primero automáticamente.';
       } else if (loyalty.benefit === 'free') {
         feedback.innerHTML = `<strong style="color: var(--accent)">${esc(
           loyalty.clientName
-        )}, llevás 9/10 sellos: tu próximo Corte o Corte y Barba es GRATIS ($0).</strong>`;
+        )}, llegaste a 9/10 sellos: tu próximo corte es GRATIS ($0).</strong>`;
       } else if (loyalty.benefit === 'half_off') {
         feedback.innerHTML = `<strong style="color: var(--accent)">${esc(
           loyalty.clientName
-        )}, llevás 4/10 sellos: tu próximo Corte o Corte y Barba tiene 50% OFF.</strong>`;
+        )}, ya tenés 4/10 sellos: tu próximo corte tiene 50% OFF.</strong>`;
       } else {
-        feedback.textContent = `${loyalty.clientName}: tenés ${loyalty.stamps}/10 sellos acumulados en tu Tarjeta Dual.`;
+        feedback.textContent = `${loyalty.clientName}, llevás ${loyalty.stamps}/10 sellos en tu Tarjeta Dual.`;
       }
     } catch (err) {
       showToast(err.message || 'Ingresá un número de WhatsApp válido.', 'error');
@@ -266,9 +266,11 @@ function renderHeroAndBrand() {
   const s = state.settings;
   document.getElementById('hero-eyebrow').textContent = `Villa Urquiza · ${s.address}`;
   document.getElementById('hero-subtitle').textContent = s.aboutText;
-  document.getElementById('about-copy').textContent = s.aboutText;
+  if (s.teamText) {
+    document.getElementById('about-copy').textContent = s.teamText;
+  }
   document.getElementById('hero-address-stat').textContent = `${s.address}, CABA`;
-  document.getElementById('hero-discount-stat').textContent = `${s.cashDiscountPercent}% OFF abonando en efectivo`;
+  document.getElementById('hero-discount-stat').textContent = `${s.cashDiscountPercent}% OFF en todos los servicios`;
 
   const ratingStr = Number(s.googleRating || 5.0).toFixed(1);
   document.getElementById('hero-google-stat').innerHTML = `
@@ -285,12 +287,12 @@ function renderHeroAndBrand() {
   }
 
   document.getElementById('cash-banner').innerHTML = `
-    <div><strong>${esc(s.cashDiscountPercent)}% de descuento en efectivo</strong> en todos nuestros servicios abonando en el local.</div>
-    <div>Turnos con ${esc(s.minNoticeMinutes)} min de anticipación · Hasta ${esc(s.maxModifications)} modificaciones sin cargo.</div>
+    <div><strong>${esc(s.cashDiscountPercent)}% OFF pagando en efectivo</strong> en todos los servicios, directo en el local.</div>
+    <div>Reservá hasta ${esc(s.minNoticeMinutes)} min antes · Reprogramá sin cargo hasta ${esc(s.maxModifications)} veces.</div>
   `;
 
   document.getElementById('sum-cash-label').textContent = `En efectivo (${s.cashDiscountPercent}% OFF)`;
-  document.getElementById('sum-policy').textContent = `Solo turnos con ${s.minNoticeMinutes} min de anticipación. Podés modificar tu reserva hasta ${s.maxModifications} veces o cancelarla sin drama hasta ${s.cancelNoticeMinutes} min antes desde “Mis turnos”.`;
+  document.getElementById('sum-policy').textContent = `Turnos con al menos ${s.minNoticeMinutes} min de anticipación. Si te surge algo, podés cambiarlo hasta ${s.maxModifications} veces o cancelar sin problema desde “Mis turnos” hasta ${s.cancelNoticeMinutes} min antes.`;
 
   const igLink = document.getElementById('gallery-ig-link');
   igLink.href = s.instagramUrl;
@@ -311,6 +313,7 @@ function renderServices() {
               .map((item) => `<li>${esc(item)}</li>`)
               .join('')}</ul>`
           : '';
+      const shortCtaName = srv.id === 'srv-corte' ? 'Corte' : srv.name;
 
       return `
         <article class="service-card">
@@ -331,11 +334,11 @@ function renderServices() {
                     ? `<div class="price-cash tabular-nums">${formatARS(cash)} en efectivo (${discount}% OFF)</div>`
                     : ''
                 }
-                <div style="font-size: 0.74rem; color: var(--ink-dark-muted); margin-top: 0.3rem; font-weight: 600">
+                <div style="font-size: 0.74rem; color: var(--ink-dark-muted); margin-top: 0.3rem; font-weight: 500; display: inline-flex; align-items: center; gap: 0.3rem">
                   ${
                     srv.loyaltyEligible !== false
-                      ? `${ICONS.check(13)} Suma sello Tarjeta Dual`
-                      : 'No suma sello Tarjeta Dual (solo Cortes)'
+                      ? `${ICONS.check(13)} Suma sello en tu Tarjeta Dual`
+                      : 'No suma sello (solo aplica a cortes)'
                   }
                 </div>
               </div>
@@ -346,7 +349,7 @@ function renderServices() {
                 class="btn btn--dark btn--block"
                 data-pick-service="${esc(srv.id)}"
               >
-                Agendar ${esc(srv.name)}
+                Reservar ${esc(shortCtaName)}
               </button>
             </div>
           </div>
@@ -384,8 +387,8 @@ function renderTeam() {
             <h3 class="barber-card__name">${esc(b.name)}</h3>
             <p class="barber-card__spec">${esc(b.specialty)}</p>
             <div class="barber-card__meta">
-              <span><strong style="color: var(--accent); display: inline-flex; align-items: center; gap: 3px">${ICONS.star(12, true)} ${Number(b.rating || 5).toFixed(1)}</strong> · Atención personalizada</span>
               <span>Atiende: ${esc(daysText)} · ${esc(b.startTime)} a ${esc(b.endTime)} hs</span>
+              <span>Turnos online · Atención personalizada</span>
             </div>
             <div class="barber-card__action">
               <button type="button" class="btn btn--outline-light btn--sm" data-pick-barber="${esc(b.id)}">
@@ -426,8 +429,9 @@ function renderGoogleReviews() {
       (rev) => `
       <article class="review-card">
         <div class="review-card__top">
-          <div class="review-card__stars" aria-label="${rev.rating} estrellas">${'★'.repeat(
-        Math.round(rev.rating || 5)
+          <div class="review-card__stars" aria-label="${rev.rating} estrellas">${ICONS.starsRow(
+        Math.round(rev.rating || 5),
+        13
       )}</div>
           <span class="review-card__source">${GOOGLE_G_SVG} ${esc(rev.source || 'Google Maps')}</span>
         </div>
@@ -530,7 +534,7 @@ function updateSummary() {
   document.getElementById('sum-duration').textContent = srv ? `${srv.durationMinutes} min` : '—';
   document.getElementById('sum-barber').textContent =
     state.selectedBarberId === 'any'
-      ? 'Primer barbero disponible'
+      ? 'El primero disponible'
       : barber
       ? barber.name
       : 'Sin elegir';
@@ -588,8 +592,8 @@ function renderBookingStep() {
 function renderStep1Service(container) {
   const discount = Number(state.settings.cashDiscountPercent || 10);
   container.innerHTML = `
-    <h3 class="step-heading">1. Elegí tu servicio</h3>
-    <p class="step-sub">Todos los servicios incluyen terminación prolija y ${discount}% de descuento pagando en efectivo.</p>
+    <h3 class="step-heading">1. ¿Qué te vas a hacer?</h3>
+    <p class="step-sub">Todos los servicios tienen ${discount}% OFF pagando en efectivo en el local.</p>
     <div class="option-list">
       ${state.services
         .map((srv) => {
@@ -648,15 +652,15 @@ function renderStep1Service(container) {
 
 function renderStep2Barber(container) {
   container.innerHTML = `
-    <h3 class="step-heading">2. Elegí tu profesional</h3>
-    <p class="step-sub">Podés elegir entre Agus, Lucho o ver todos los horarios disponibles de ambos.</p>
+    <h3 class="step-heading">2. ¿Con quién te cortás?</h3>
+    <p class="step-sub">Elegí a Agus, a Lucho o mirá todos los horarios libres de los dos.</p>
     <div class="barber-select-grid">
       <button type="button" class="barber-option ${
         state.selectedBarberId === 'any' ? 'is-selected' : ''
       }" data-barber-id="any">
         <div class="barber-option__avatar barber-option__avatar--any">D</div>
         <div>
-          <div class="barber-option__name">Cualquier barbero</div>
+          <div class="barber-option__name">Cualquiera de los dos</div>
           <div class="barber-option__role">Más horarios disponibles</div>
         </div>
       </button>
@@ -669,9 +673,7 @@ function renderStep2Barber(container) {
             <img class="barber-option__avatar" src="${esc(b.photo)}" alt="${esc(b.name)}" />
             <div>
               <div class="barber-option__name">${esc(b.name)}</div>
-              <div class="barber-option__role" style="display:inline-flex;align-items:center;gap:4px">${ICONS.star(12, true)} ${Number(b.rating || 5).toFixed(1)} · ${esc(
-            b.nickname
-          )}</div>
+              <div class="barber-option__role">${esc(b.nickname)} · Mar a Sáb</div>
             </div>
           </button>
         `
@@ -758,7 +760,7 @@ function renderStep3DateTime(container) {
   } else if (state.availability?.closed) {
     slotsHtml = `<div class="empty-slots">${esc(state.availability.reason)}</div>`;
   } else if (!state.availability || state.availability.slots.length === 0) {
-    slotsHtml = `<div class="empty-slots">No quedan turnos disponibles para este día. Elegí otro día o saltá a la semana siguiente.</div>`;
+    slotsHtml = `<div class="empty-slots">Ya no quedan turnos para este día. Probá con otro día o pasá a la semana que viene.</div>`;
   } else {
     const morning = state.availability.slots.filter((s) => Number(s.time.split(':')[0]) < 15);
     const afternoon = state.availability.slots.filter((s) => Number(s.time.split(':')[0]) >= 15);
@@ -792,7 +794,7 @@ function renderStep3DateTime(container) {
 
   container.innerHTML = `
     <h3 class="step-heading">3. Elegí día y horario</h3>
-    <p class="step-sub">Disponibilidad real para <strong>${esc(
+    <p class="step-sub">Horarios libres para <strong>${esc(
       formatDateLong(state.selectedDate)
     )}</strong> · Turnos cada ${esc(state.settings.slotIntervalMinutes || 30)} min.</p>
 
@@ -824,7 +826,7 @@ function renderStep3DateTime(container) {
           )
           .join('')}
       </div>
-      <div class="week-picker__note">Lunes y Domingo cerrado · Usá “Sig. →” para ver semanas próximas.</div>
+      <div class="week-picker__note">Lunes y domingos cerramos · Usá “Sig. →” para ver la próxima semana.</div>
     </div>
 
     <div id="slots-container">${slotsHtml}</div>
@@ -912,7 +914,7 @@ function renderStep4LoyaltyBanner(bannerEl) {
     bannerEl.innerHTML = `
       <div class="loyalty-inline-banner">
         <strong>Tarjeta Dual (${loy.stamps}/10 sellos):</strong>
-        este servicio no suma sello ni aplica descuento de fidelidad (válido para Corte de Cabello y Corte y Barba).
+        este servicio no suma sello ni aplica descuento (válido para Corte de Cabello y Corte y Barba).
       </div>
     `;
     return;
@@ -925,7 +927,7 @@ function renderStep4LoyaltyBanner(bannerEl) {
           <span class="loyalty-badge-pill">10° CORTE · GRATIS</span>
           <strong>${esc(loy.clientName || 'Cliente Dual')} · 9/10 sellos</strong>
         </div>
-        Este turno es <strong>GRATIS ($0)</strong> por tu Tarjeta Dual. Al completarlo en el local iniciás un ciclo nuevo.
+        Este turno va por nuestra cuenta (<strong>$0</strong>) gracias a tu Tarjeta Dual. Cuando vengas, arrancás una tarjeta nueva.
       </div>
     `;
     return;
@@ -938,9 +940,9 @@ function renderStep4LoyaltyBanner(bannerEl) {
           <span class="loyalty-badge-pill">5° CORTE · 50% OFF</span>
           <strong>${esc(loy.clientName || 'Cliente Dual')} · 4/10 sellos</strong>
         </div>
-        Tu corte queda en <strong class="tabular-nums">${formatARS(
+        Te queda en <strong class="tabular-nums">${formatARS(
           loy.effectivePrice
-        )}</strong> (50% OFF sobre precio lista, no acumulable con descuento en efectivo).
+        )}</strong> (50% OFF sobre precio de lista, no acumulable con efectivo).
       </div>
     `;
     return;
@@ -950,12 +952,12 @@ function renderStep4LoyaltyBanner(bannerEl) {
   const nextMilestone =
     loy.stamps < 4
       ? `Te ${loy.remainingToHalfOff === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToHalfOff} cortes más`} después de este para el 50% OFF.`
-      : `Te ${loy.remainingToFree === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToFree} cortes más`} después de este para tu corte GRATIS.`;
+      : `Te ${loy.remainingToFree === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToFree} cortes más`} después de este para tu corte gratis.`;
 
   bannerEl.innerHTML = `
     <div class="loyalty-inline-banner">
-      <strong>Tarjeta Dual (${who}${loy.stamps}/10 sellos):</strong>
-      al completar este corte en el local sumás automáticamente tu sello <strong>#${loy.nextStep}/10</strong>. ${nextMilestone}
+      <strong>Tarjeta Dual (${who}${loy.stamps}/10):</strong>
+      cuando vengas a este turno sumás tu sello <strong>#${loy.nextStep}/10</strong>. ${nextMilestone}
     </div>
   `;
 }
@@ -967,10 +969,10 @@ function renderStep4ClientForm(container) {
   updateSummary();
 
   container.innerHTML = `
-    <h3 class="step-heading">4. Tus datos para reservar</h3>
+    <h3 class="step-heading">4. Tus datos</h3>
     <p class="step-sub">
-      Sin crear cuenta ni seña previa. Ingresá tu WhatsApp para detectar automáticamente los sellos
-      de tu <strong>Tarjeta Dual</strong> y recibir confirmación + recordatorio ${remH} ${
+      Sin registro ni seña. Dejanos tu WhatsApp para sumar tus sellos de la
+      <strong>Tarjeta Dual</strong> y mandarte el recordatorio ${remH} ${
     remH === 1 ? 'hora' : 'horas'
   } antes.
     </p>
@@ -991,7 +993,7 @@ function renderStep4ClientForm(container) {
         </div>
         <div class="form-field form-field--full">
           <label class="form-label" for="client-notes">Aclaración para el barbero (opcional)</label>
-          <input class="form-input" id="client-notes" name="notes" type="text" placeholder="Ej. Mid fade, dejar largo arriba, primera visita..." maxlength="240" />
+          <input class="form-input" id="client-notes" name="notes" type="text" placeholder="Ej. Mid fade, dejar largo arriba, es mi primera vez..." maxlength="240" />
         </div>
       </div>
 
@@ -1000,7 +1002,7 @@ function renderStep4ClientForm(container) {
       <div class="booking-footer-nav">
         <button type="button" class="btn btn--outline-light btn--sm" id="btn-step4-prev">← Cambiar horario</button>
         <button type="submit" class="btn btn--accent" id="btn-submit-booking">
-          Confirmar turno ahora
+          Confirmar turno
         </button>
       </div>
     </form>
@@ -1079,7 +1081,7 @@ function renderStep4ClientForm(container) {
     } catch (err) {
       showToast(err.message || 'No pudimos confirmar el turno.', 'error');
       submitBtn.disabled = false;
-      submitBtn.textContent = 'Confirmar turno ahora';
+      submitBtn.textContent = 'Confirmar turno';
     }
   });
 }
@@ -1111,21 +1113,21 @@ function renderReceipt(container) {
     if (bk.loyaltyBenefit === 'free') {
       loyaltyReceiptNote = `
         <div class="loyalty-inline-banner loyalty-inline-banner--reward" style="margin-top: 0; margin-bottom: 1.25rem">
-          <strong>Tarjeta Dual · 10° corte GRATIS aplicado:</strong> al completar tu corte en el local cerrás tu ciclo 10/10 y arrancás una tarjeta nueva.
+          <strong>Tarjeta Dual · 10° corte GRATIS aplicado:</strong> cuando vengas al local cerrás tu ciclo 10/10 y arrancás una tarjeta nueva.
         </div>
       `;
     } else if (bk.loyaltyBenefit === 'half_off') {
       loyaltyReceiptNote = `
         <div class="loyalty-inline-banner loyalty-inline-banner--reward" style="margin-top: 0; margin-bottom: 1.25rem">
-          <strong>Tarjeta Dual · 5° corte 50% OFF aplicado:</strong> abonás ${formatARS(
+          <strong>Tarjeta Dual · 5° corte 50% OFF aplicado:</strong> pagás ${formatARS(
             bk.effectivePrice ?? Math.round(bk.price * 0.5)
-          )} en el local (no acumulable con 10% efectivo) y al completarse acreditamos tu sello #5/10.
+          )} en el local (no acumulable con efectivo) y te acreditamos el sello #5/10.
         </div>
       `;
     } else if (bk.loyaltyStep) {
       loyaltyReceiptNote = `
         <div class="loyalty-inline-banner" style="margin-top: 0; margin-bottom: 1.25rem">
-          <strong>Tarjeta Dual:</strong> al completar este corte en el local sumás automáticamente tu sello <strong>#${esc(
+          <strong>Tarjeta Dual:</strong> cuando vengas a este turno sumás automáticamente tu sello <strong>#${esc(
             bk.loyaltyStep
           )}/10</strong> con tu WhatsApp.
         </div>
@@ -1136,23 +1138,23 @@ function renderReceipt(container) {
   const statusItems = [];
   if (ntf.emailEnabled && bk.clientEmail) {
     statusItems.push(
-      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Confirmación por <strong>Email</strong> enviada a <strong>${esc(
+      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Confirmación por <strong>mail</strong> a <strong>${esc(
         bk.clientEmail
       )}</strong>${emailLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
     );
   }
   if (ntf.whatsappEnabled && bk.clientPhone) {
     statusItems.push(
-      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Confirmación por <strong>WhatsApp</strong> de Dual Barber enviada al <strong>${esc(
+      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Mensaje por <strong>WhatsApp</strong> al <strong>${esc(
         bk.clientPhone
       )}</strong>${waLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
     );
   }
   if (ntf.sendReminder) {
     statusItems.push(
-      `<li><span style="color: var(--accent); display: inline-flex">${ICONS.clock(14)}</span> <span><strong>Recordatorio automático</strong> programado <strong>${remH} ${
+      `<li><span style="color: var(--accent); display: inline-flex">${ICONS.clock(14)}</span> <span><strong>Recordatorio automático</strong> ${remH} ${
         remH === 1 ? 'hora' : 'horas'
-      } antes</strong> de tu turno.</span></li>`
+      } antes del turno.</span></li>`
     );
   }
 
@@ -1162,9 +1164,9 @@ function renderReceipt(container) {
         <span class="status-pill status-pill--confirmed">Turno confirmado</span>
         ${bk.loyaltyLabel ? `<span class="loyalty-badge-pill">${esc(bk.loyaltyLabel)}</span>` : ''}
       </div>
-      <h3 class="step-heading" style="margin-top: 0.75rem">Turno confirmado para ${esc(bk.clientName)}</h3>
+      <h3 class="step-heading" style="margin-top: 0.75rem">Listo, ${esc(bk.clientName)}. Turno confirmado</h3>
       <p style="font-size: 0.9rem; color: var(--ink-light-secondary)">
-        No tenés que avisarnos nada: tu reserva ya entró en la agenda de ${esc(bk.barberName)}.
+        No hace falta que nos escribas: ya quedaste agendado con ${esc(bk.barberName)}.
       </p>
       <div class="receipt-code tabular-nums">${esc(bk.code)}</div>
 
@@ -1174,7 +1176,7 @@ function renderReceipt(container) {
           <div style="font-weight: 700; margin-top: 0.2rem">${esc(bk.serviceName)} (${bk.durationMinutes} min)</div>
         </div>
         <div>
-          <div class="hero-strip__label">Profesional</div>
+          <div class="hero-strip__label">Barbero</div>
           <div style="font-weight: 700; margin-top: 0.2rem">${esc(bk.barberName)}</div>
         </div>
         <div>
@@ -1194,12 +1196,12 @@ function renderReceipt(container) {
       ${
         statusItems.length > 0
           ? `<div class="notify-status-box">
-              <div class="notify-status-box__title">Avisos automáticos · Dual Barber → Cliente</div>
+              <div class="notify-status-box__title">Te lo mandamos para que no te olvides</div>
               <ul class="notify-status-list">${statusItems.join('')}</ul>
               ${
                 samplePreview
                   ? `<details class="notify-preview">
-                      <summary>Ver vista previa del mensaje que recibe el cliente${
+                      <summary>Ver el mensaje que te llega${
                         isDemoPreview ? ' (simulación demo)' : ''
                       }</summary>
                       <div class="notify-preview__body">${esc(samplePreview)}</div>
@@ -1307,14 +1309,14 @@ async function runLookup(query) {
             ${renderLoyaltyCardMarkup(state.lookupLoyalty, { compact: true })}
           </div>
           <p style="font-size: 0.86rem; color: var(--ink-light-secondary)">
-            No encontramos turnos activos con “${esc(query)}”, pero acá tenés el estado de tu Tarjeta Dual.
+            No tenés turnos activos con “${esc(query)}”, pero acá podés ver tu Tarjeta Dual.
           </p>
         `;
         return;
       }
-      box.innerHTML = `<p style="font-size: 0.88rem; color: var(--ink-light-secondary)">No encontramos turnos con “${esc(
+      box.innerHTML = `<p style="font-size: 0.88rem; color: var(--ink-light-secondary)">No encontramos nada con “${esc(
         query
-      )}”. Verificá el código (ej. DUAL-6342) o tu número de WhatsApp.</p>`;
+      )}”. Fijate si el código (ej. DUAL-6342) o el WhatsApp están bien escritos.</p>`;
       return;
     }
     renderLookupCards(bookings, query);
@@ -1419,7 +1421,7 @@ function renderLookupCards(bookings, originalQuery) {
   box.querySelectorAll('[data-cancel-code]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const code = btn.dataset.cancelCode;
-      if (!confirm(`¿Seguro que querés cancelar tu turno ${code}?`)) return;
+      if (!confirm(`¿Seguro que querés cancelar el turno ${code}?`)) return;
       try {
         await cancelBooking(code);
         showToast(`Turno ${code} cancelado correctamente.`, 'success');
