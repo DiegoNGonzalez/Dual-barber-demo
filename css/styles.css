@@ -392,9 +392,6 @@ section[id] {
   transition: transform 600ms var(--ease-out);
 }
 
-.service-card:hover .service-card__media img {
-}
-
 .service-card__duration {
   position: absolute;
   bottom: 0.85rem;
@@ -446,6 +443,7 @@ section[id] {
 .service-card__list {
   list-style: none;
   margin-top: 1rem;
+  margin-bottom: 1.4rem;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -470,7 +468,6 @@ section[id] {
   margin-top: auto;
   padding-top: 1.35rem;
   border-top: 1px solid var(--border-light);
-  margin-top: 1.4rem;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -1428,9 +1425,6 @@ section[id] {
   height: 100%;
   object-fit: cover;
   transition: transform 550ms var(--ease-out);
-}
-
-.gallery-item:hover img {
 }
 
 .gallery-item__caption {

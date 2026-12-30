@@ -1,9 +1,24 @@
-import { addDays, calcCashPrice, formatARS, formatDateLong, getBuenosAiresNow, getDayOfWeek } from './utils.js';
+import {
+  DEFAULT_PUBLIC_SITE_URL,
+  addDays,
+  adjustLoyaltyAccount,
+  computeOpenStatus,
+  generateBookingCode,
+  getAppointmentUtcMs,
+  getAvailability,
+  getBuenosAiresNow,
+  getDayOfWeek,
+  getLoyaltyStatus,
+  isBarberSlotFree,
+  migrateStore,
+  pickBestBarberForSlot,
+} from './domain.mjs';
+import { formatARS, formatDateLong } from './utils.js';
 
 /**
- * Motor local de respaldo (localStorage) con exactamente la misma lógica
- * que el servidor Node.js, para que la demo funcione 100% incluso si se abre
- * en hosting estático (GitHub Pages / Netlify) sin backend activo.
+ * Motor local de respaldo (localStorage) con la misma lógica de dominio
+ * que el servidor Node.js, para que la demo funcione 100% incluso en hosting
+ * estático (GitHub Pages / Netlify) sin backend activo.
  */
 
 const STORAGE_KEY = 'dual_barber_store_v1';
@@ -28,7 +43,7 @@ export function createClientSeed() {
   const d2 = openDates[2] || addDays(d0, 2);
 
   return {
-    version: 5,
+    version: 6,
     settings: {
       brandName: 'Dual Barber',
       tagline: 'Corte y barba en Villa Urquiza',
@@ -66,7 +81,7 @@ export function createClientSeed() {
         sendConfirmation: true,
         sendReminder: true,
         reminderHoursBefore: 2,
-        publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber-demo',
+        publicSiteUrl: DEFAULT_PUBLIC_SITE_URL,
       },
       loyalty: {
         enabled: true,
@@ -98,7 +113,7 @@ export function createClientSeed() {
         description:
           'Corte pensado para tu estilo y tipo de pelo, con degradado prolijo y terminación a navaja.',
         includes: ['Asesoramiento', 'Tijera y máquina', 'Terminación y peinado'],
-        image: 'assets/work-fade-1.png',
+        image: 'assets/work-fade-1.jpg',
         active: true,
         order: 1,
       },
@@ -113,7 +128,7 @@ export function createClientSeed() {
         description:
           'El combo clásico: corte a medida más rebaje, perfilado y definición de barba bien prolija.',
         includes: ['Corte completo', 'Rebaje y perfilado', 'Definición a navaja'],
-        image: 'assets/work-fade-2.png',
+        image: 'assets/work-fade-2.jpg',
         active: true,
         order: 2,
       },
@@ -244,6 +259,9 @@ export function createClientSeed() {
         durationMinutes: 30,
         price: 21000,
         cashPrice: 18900,
+        effectivePrice: 18900,
+        loyaltyEligible: true,
+        loyaltyStampAwarded: true,
         barberId: 'barber-agustin',
         barberName: 'Agustín Placente',
         date: d0,
@@ -358,6 +376,15 @@ export function createClientSeed() {
         updatedAt: new Date(Date.now() - 86400000 * 5).toISOString(),
       },
       {
+        phoneKey: '51112233',
+        phoneDisplay: '1151112233',
+        clientName: 'Matías López',
+        stamps: 4,
+        completedCycles: 0,
+        totalStamps: 4,
+        updatedAt: new Date(Date.now() - 86400000 * 4).toISOString(),
+      },
+      {
         phoneKey: '60214488',
         phoneDisplay: '1160214488',
         clientName: 'Federico Benítez',
@@ -395,7 +422,7 @@ export function createClientSeed() {
         event: 'confirmation',
         recipient: '1149087712',
         subject: 'WhatsApp · Confirmación DUAL-6342',
-        previewText: `¡Hola Santiago Morales! Tu turno en *DUAL BARBER* quedó confirmado ✂️\n• Código: *DUAL-6342*\n• Servicio: Corte y Barba (30 min)\n• Barbero: *Agustín Placente*\n• Fecha y hora: *${formatDateLong(d0)} · 15:30 hs*\n• Dirección: Av. Olazábal 4235 (Villa Urquiza)\n• Valor en local: $10.500 (5° corte · 50% OFF Tarjeta Dual)\n🎁 Tarjeta Dual: ¡Este es tu 5° corte con 50% OFF!\n\nTe enviaremos un recordatorio automático 2 horas antes.`,
+        previewText: `Hola Santiago Morales. Tu turno en *DUAL BARBER* quedó confirmado.\n• Código: *DUAL-6342*\n• Servicio: Corte y Barba (30 min)\n• Barbero: *Agustín Placente*\n• Fecha y hora: *${formatDateLong(d0)} · 15:30 hs*\n• Dirección: Av. Olazábal 4235 (Villa Urquiza)\n• Valor en local: $10.500 (5° corte · 50% OFF Tarjeta Dual)\nTarjeta Dual: este es tu 5° corte con 50% OFF.\n\nTe enviaremos un recordatorio automático 2 horas antes.`,
         status: 'simulated',
         provider: 'meta_whatsapp_preview',
         createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
@@ -425,7 +452,7 @@ export function createClientSeed() {
         recipient: '1165428910',
         subject: 'WhatsApp · Recordatorio 2 hs antes (DUAL-4821)',
         previewText:
-          'Hola Tomás Ferreyra! ✂️ Te recordamos tu turno en *DUAL BARBER* hoy a las *11:30 hs* con *Agustín Placente* (Corte y Barba). Dirección: Av. Olazábal 4235.',
+          'Hola Tomás Ferreyra. Te recordamos tu turno en *DUAL BARBER* hoy a las *11:30 hs* con *Agustín Placente* (Corte y Barba). Dirección: Av. Olazábal 4235.',
         status: 'simulated',
         provider: 'meta_whatsapp_preview',
         createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
@@ -439,112 +466,13 @@ export function loadLocalStore() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      let mutated = false;
-      if ((parsed.version || 1) < 2) {
-        if (parsed.settings && parsed.settings.slotIntervalMinutes === 15) {
-          parsed.settings.slotIntervalMinutes = 30;
-        }
-        parsed.version = 2;
-        mutated = true;
+      if (migrateStore(parsed, createClientSeed)) {
+        saveLocalStore(parsed);
       }
-      if ((parsed.version || 1) < 3) {
-        const seed = createClientSeed();
-        if (!parsed.settings.notifications) {
-          parsed.settings.notifications = seed.settings.notifications;
-        }
-        if (!Array.isArray(parsed.notifications)) {
-          parsed.notifications = seed.notifications;
-        }
-        parsed.version = 3;
-        mutated = true;
-      }
-      if ((parsed.version || 1) < 4) {
-        const seed = createClientSeed();
-        if (!parsed.settings.loyalty) {
-          parsed.settings.loyalty = seed.settings.loyalty;
-        }
-        if (!Array.isArray(parsed.loyaltyAccounts)) {
-          parsed.loyaltyAccounts = seed.loyaltyAccounts;
-        }
-        for (const srv of parsed.services || []) {
-          if (srv.loyaltyEligible === undefined) {
-            srv.loyaltyEligible = srv.id !== 'srv-barba';
-          }
-        }
-        // Actualizar bookings demo existentes si todavía no tenían beneficios
-        for (const bk of parsed.bookings || []) {
-          if (bk.code === 'DUAL-6342' && !bk.loyaltyBenefit) {
-            Object.assign(bk, {
-              cashPrice: 10500,
-              effectivePrice: 10500,
-              loyaltyEligible: true,
-              loyaltyStep: 5,
-              loyaltyBenefit: 'half_off',
-              loyaltyLabel: '5° corte · 50% OFF',
-              loyaltyStampAwarded: false,
-            });
-          }
-          if (bk.code === 'DUAL-8045' && !bk.loyaltyBenefit) {
-            Object.assign(bk, {
-              cashPrice: 0,
-              effectivePrice: 0,
-              loyaltyEligible: true,
-              loyaltyStep: 10,
-              loyaltyBenefit: 'free',
-              loyaltyLabel: '10° corte · GRATIS',
-              loyaltyStampAwarded: false,
-            });
-          }
-        }
-        parsed.version = 4;
-        mutated = true;
-      }
-      if ((parsed.version || 1) < 5) {
-        const seed = createClientSeed();
-        if (parsed.settings) {
-          if (
-            !parsed.settings.aboutText ||
-            parsed.settings.aboutText.includes('En Dual Barber combinamos')
-          ) {
-            parsed.settings.aboutText = seed.settings.aboutText;
-          }
-          if (!parsed.settings.teamText) {
-            parsed.settings.teamText = seed.settings.teamText;
-          }
-          parsed.settings.tagline = seed.settings.tagline;
-          parsed.settings.heroHeadline = seed.settings.heroHeadline;
-          if (
-            parsed.settings.notifications &&
-            (!parsed.settings.notifications.publicSiteUrl ||
-              parsed.settings.notifications.publicSiteUrl.endsWith('/Dual-barber'))
-          ) {
-            parsed.settings.notifications.publicSiteUrl =
-              seed.settings.notifications.publicSiteUrl;
-          }
-        }
-        const seedServicesById = Object.fromEntries(
-          (seed.services || []).map((s) => [s.id, s])
-        );
-        for (const srv of parsed.services || []) {
-          const fresh = seedServicesById[srv.id];
-          if (fresh) {
-            srv.description = fresh.description;
-            srv.includes = fresh.includes;
-          }
-        }
-        for (const barber of parsed.barbers || []) {
-          if (barber.role === 'Co-fundador & Master Barber') {
-            barber.role = 'Barbero · Co-fundador';
-          }
-        }
-        parsed.version = 5;
-        mutated = true;
-      }
-      if (mutated) saveLocalStore(parsed);
       return parsed;
     }
   } catch {
-    // ignore
+    // ignore corrupt demo localStorage
   }
   const seed = createClientSeed();
   saveLocalStore(seed);
@@ -555,238 +483,50 @@ export function saveLocalStore(store) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
 }
 
-function parseTime(hhmm) {
-  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
-  return h * 60 + m;
-}
-
-function fmtTime(total) {
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-}
-
 export function localComputeOpenStatus(settings) {
-  const now = getBuenosAiresNow();
-  const h = settings.hours[String(now.dow)];
-  if (h && h.open) {
-    const start = parseTime(h.start);
-    const end = parseTime(h.end);
-    if (now.minutesNow >= start && now.minutesNow < end) {
-      return { isOpen: true, label: `Abierto · Hasta las ${h.end} hs` };
-    }
-    if (now.minutesNow < start) {
-      return { isOpen: false, label: `Hoy abrimos a las ${h.start} hs` };
-    }
-  }
-  for (let i = 1; i <= 7; i++) {
-    const next = settings.hours[String((now.dow + i) % 7)];
-    if (next && next.open) {
-      return {
-        isOpen: false,
-        label: `Cerrado · Abrimos ${i === 1 ? 'Mañana' : next.label} ${next.start} hs`,
-      };
-    }
-  }
-  return { isOpen: false, label: 'Cerrado temporalmente' };
+  return computeOpenStatus(settings);
 }
 
 export function localIsBarberFree(store, barber, date, startMin, duration, excludeId = null) {
-  const endMin = startMin + duration;
-  const dow = getDayOfWeek(date);
-  const day = store.settings.hours[String(dow)];
-  if (!day || !day.open || !barber.active || !barber.workDays.includes(dow)) return false;
-
-  const open = Math.max(parseTime(day.start), parseTime(barber.startTime));
-  const close = Math.min(parseTime(day.end), parseTime(barber.endTime));
-  if (startMin < open || endMin > close) return false;
-
-  for (const blk of store.blocks) {
-    if (blk.date !== date) continue;
-    if (blk.barberId !== 'all' && blk.barberId !== barber.id) continue;
-    if (startMin < parseTime(blk.endTime) && endMin > parseTime(blk.startTime)) return false;
-  }
-
-  for (const bk of store.bookings) {
-    if (bk.id === excludeId || bk.date !== date || bk.barberId !== barber.id) continue;
-    if (bk.status === 'cancelled' || bk.status === 'no_show') continue;
-    const bs = parseTime(bk.time);
-    const be = bs + Number(bk.durationMinutes || 30);
-    if (startMin < be && endMin > bs) return false;
-  }
-  return true;
+  return isBarberSlotFree(store, barber, date, startMin, duration, excludeId);
 }
 
-export function localGetAvailability(store, { date, serviceId, barberId = 'any', excludeBookingId = null, bypassNotice = false }) {
-  const service = store.services.find((s) => s.id === serviceId && s.active);
-  if (!service) return { date, closed: false, slots: [], reason: 'Servicio no disponible.' };
-  const dow = getDayOfWeek(date);
-  const day = store.settings.hours[String(dow)];
-  if (!day || !day.open) {
-    return {
-      date,
-      closed: true,
-      reason: `Los ${day ? day.label.toLowerCase() + 's' : 'días seleccionados'} permanecemos cerrados.`,
-      slots: [],
-    };
-  }
-  const activeBarbers = store.barbers.filter((b) => b.active);
-  const candidates = barberId === 'any' ? activeBarbers : activeBarbers.filter((b) => b.id === barberId);
-  const now = getBuenosAiresNow();
-  const minNotice = bypassNotice ? 0 : Number(store.settings.minNoticeMinutes || 60);
-  const interval = Math.max(15, Number(store.settings.slotIntervalMinutes || 30));
-  const duration = Number(service.durationMinutes || 30);
-
-  const slots = [];
-  for (let min = parseTime(day.start); min + duration <= parseTime(day.end); min += interval) {
-    if (!bypassNotice && date === now.dateStr && min < now.minutesNow + minNotice) continue;
-    const free = candidates.filter((b) => localIsBarberFree(store, b, date, min, duration, excludeBookingId));
-    if (free.length > 0) {
-      slots.push({ time: fmtTime(min), availableBarberIds: free.map((b) => b.id) });
-    }
-  }
-  return { date, closed: false, dayLabel: day.label, hours: `${day.start} - ${day.end}`, slots };
+export function localGetAvailability(store, options) {
+  return getAvailability(store, options);
 }
 
-function getPhoneKey(phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (digits.length < 7) return '';
-  return digits.slice(-8);
+export function localGetLoyaltyStatus(store, phone, serviceId = null, options = {}) {
+  return getLoyaltyStatus(store, phone, serviceId, options);
 }
 
-export function localGetLoyaltyStatus(store, phone, serviceId = null) {
-  const cfg = store.settings.loyalty || {
-    enabled: true,
-    stampsPerCycle: 10,
-    halfOffStep: 5,
-    halfOffPercent: 50,
-    freeStep: 10,
-    stackWithCashDiscount: false,
-  };
-  const key = getPhoneKey(phone);
-  if (!Array.isArray(store.loyaltyAccounts)) store.loyaltyAccounts = [];
-  const acc = key ? store.loyaltyAccounts.find((a) => a.phoneKey === key) : null;
-  const stamps = acc ? Number(acc.stamps || 0) : 0;
-  const completedCycles = acc ? Number(acc.completedCycles || 0) : 0;
-  const totalStamps = acc ? Number(acc.totalStamps || stamps) : 0;
-  const nextStep = stamps + 1;
-
-  const service = serviceId ? store.services.find((s) => s.id === serviceId) : null;
-  const serviceEligible = service ? service.loyaltyEligible !== false : true;
-
-  let benefit = null;
-  let benefitLabel = null;
-  let discountPercent = 0;
-
-  if (cfg.enabled && serviceEligible) {
-    if (nextStep === Number(cfg.freeStep || 10)) {
-      benefit = 'free';
-      benefitLabel = '10° corte · GRATIS';
-      discountPercent = 100;
-    } else if (nextStep === Number(cfg.halfOffStep || 5)) {
-      benefit = 'half_off';
-      benefitLabel = `5° corte · ${cfg.halfOffPercent || 50}% OFF`;
-      discountPercent = Number(cfg.halfOffPercent || 50);
-    }
-  }
-
-  let effectivePrice = service ? Number(service.price) : null;
-  let cashPrice = service
-    ? calcCashPrice(service.price, store.settings.cashDiscountPercent, service.cashDiscountEligible)
-    : null;
-
-  if (service && benefit === 'free') {
-    effectivePrice = 0;
-    cashPrice = 0;
-  } else if (service && benefit === 'half_off') {
-    effectivePrice = Math.round((Number(service.price) * (100 - discountPercent)) / 100);
-    cashPrice = cfg.stackWithCashDiscount
-      ? calcCashPrice(effectivePrice, store.settings.cashDiscountPercent, service.cashDiscountEligible)
-      : effectivePrice;
-  }
-
-  return {
-    enabled: Boolean(cfg.enabled),
-    found: Boolean(acc),
-    phoneKey: key,
-    clientName: acc ? acc.clientName : '',
-    stamps,
-    stampsPerCycle: Number(cfg.stampsPerCycle || 10),
-    completedCycles,
-    totalStamps,
-    nextStep,
-    serviceEligible,
-    benefit,
-    benefitLabel,
-    discountPercent,
-    effectivePrice,
-    cashPrice,
-    remainingToHalfOff: stamps < 4 ? 5 - nextStep : null,
-    remainingToFree: Math.max(0, 10 - nextStep),
-  };
-}
-
-export function localAdjustLoyalty(store, { phone, clientName = '', delta = 0, setStamps = null }) {
-  const key = getPhoneKey(phone);
-  if (!key) throw new Error('Ingresá un WhatsApp válido (mínimo 7 dígitos).');
-  if (!Array.isArray(store.loyaltyAccounts)) store.loyaltyAccounts = [];
-  let acc = store.loyaltyAccounts.find((a) => a.phoneKey === key);
-  if (!acc) {
-    acc = {
-      phoneKey: key,
-      phoneDisplay: String(phone || '').trim(),
-      clientName: String(clientName || 'Cliente Dual').trim(),
-      stamps: 0,
-      completedCycles: 0,
-      totalStamps: 0,
-      updatedAt: new Date().toISOString(),
-    };
-    store.loyaltyAccounts.push(acc);
-  }
-  if (clientName && String(clientName).trim()) acc.clientName = String(clientName).trim();
-  if (phone && String(phone).trim()) acc.phoneDisplay = String(phone).trim();
-
-  const cycle = Number(store.settings.loyalty?.stampsPerCycle || 10);
-  if (setStamps !== null && setStamps !== undefined) {
-    const clamped = Math.max(0, Math.min(cycle - 1, Number(setStamps)));
-    acc.stamps = clamped;
-    acc.totalStamps = Math.max(acc.totalStamps || 0, acc.completedCycles * cycle + clamped);
-  } else if (delta > 0) {
-    for (let i = 0; i < delta; i++) {
-      acc.stamps += 1;
-      acc.totalStamps = (acc.totalStamps || 0) + 1;
-      if (acc.stamps >= cycle) {
-        acc.stamps = 0;
-        acc.completedCycles = (acc.completedCycles || 0) + 1;
-      }
-    }
-  } else if (delta < 0) {
-    acc.stamps = Math.max(0, acc.stamps + delta);
-    acc.totalStamps = Math.max(0, (acc.totalStamps || 0) + delta);
-  }
-  acc.updatedAt = new Date().toISOString();
+export function localAdjustLoyalty(store, payload) {
+  const acc = adjustLoyaltyAccount(store, payload);
+  if (!acc) throw new Error('Ingresá un WhatsApp válido (mínimo 7 dígitos).');
   saveLocalStore(store);
   return acc;
 }
 
 export function localCreateBooking(store, payload, isManual = false) {
-  const service = store.services.find((s) => s.id === payload.serviceId);
+  const service = store.services.find((s) => s.id === payload.serviceId && (isManual || s.active));
   if (!service) throw new Error('Servicio inválido.');
-  const avail = localGetAvailability(store, {
+  const avail = getAvailability(store, {
     date: payload.date,
     serviceId: payload.serviceId,
     barberId: payload.barberId || 'any',
     bypassNotice: isManual,
   });
+  if (avail.error) throw new Error(avail.error);
   const match = (avail.slots || []).find((s) => s.time === payload.time);
-  if (!match) throw new Error('Horario no disponible.');
+  if (!match) throw new Error(avail.reason || 'Horario no disponible.');
 
-  const barberId = match.availableBarberIds[0];
+  const barberId = pickBestBarberForSlot(store, match.availableBarberIds, payload.date);
   const barber = store.barbers.find((b) => b.id === barberId);
-  const cleanPhone = (payload.clientPhone || '').trim();
-  const loyaltyInfo = localGetLoyaltyStatus(store, cleanPhone, service.id);
+  const cleanPhone = String(payload.clientPhone || '').trim().slice(0, 30);
+  const loyaltyInfo = getLoyaltyStatus(store, cleanPhone, service.id, { includePending: true });
 
   const booking = {
-    id: `bk-${Date.now()}`,
-    code: `DUAL-${Math.floor(1000 + Math.random() * 9000)}`,
+    id: `bk-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    code: generateBookingCode(store),
     serviceId: service.id,
     serviceName: service.name,
     durationMinutes: Number(service.durationMinutes),
@@ -802,10 +542,10 @@ export function localCreateBooking(store, payload, isManual = false) {
     barberName: barber.name,
     date: payload.date,
     time: payload.time,
-    clientName: payload.clientName.trim(),
+    clientName: String(payload.clientName || '').trim().slice(0, 80),
     clientPhone: cleanPhone,
-    clientEmail: (payload.clientEmail || '').trim(),
-    notes: (payload.notes || '').trim(),
+    clientEmail: String(payload.clientEmail || '').trim().slice(0, 120),
+    notes: String(payload.notes || '').trim().slice(0, 240),
     status: 'confirmed',
     paymentMethod: null,
     finalAmount: null,
@@ -825,7 +565,7 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
     sendConfirmation: true,
     sendReminder: true,
     reminderHoursBefore: 2,
-    publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+    publicSiteUrl: DEFAULT_PUBLIC_SITE_URL,
   };
   if (event === 'confirmation' && !cfg.sendConfirmation) return [];
   if (event === 'reminder' && !cfg.sendReminder) return [];
@@ -834,7 +574,7 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
   const dateLong = formatDateLong(booking.date);
   const discount = Number(store.settings.cashDiscountPercent || 10);
   const hoursBefore = Number(cfg.reminderHoursBefore || 2);
-  const base = (cfg.publicSiteUrl || window.location.origin).replace(/\/+$/, '');
+  const base = (cfg.publicSiteUrl || window.location.origin || DEFAULT_PUBLIC_SITE_URL).replace(/\/+$/, '');
   const manageUrl = `${base}/?turno=${encodeURIComponent(booking.code)}`;
 
   const priceText =
@@ -847,16 +587,16 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
   const loyaltyLine = !booking.loyaltyEligible
     ? ''
     : booking.loyaltyBenefit === 'free'
-    ? '🎁 Tarjeta Dual: ¡Este es tu 10° corte y es GRATIS ($0)!\n'
+    ? 'Tarjeta Dual: este es tu 10° corte y es GRATIS ($0).\n'
     : booking.loyaltyBenefit === 'half_off'
-    ? `🎁 Tarjeta Dual: ¡Este es tu 5° corte con 50% OFF!\n`
+    ? `Tarjeta Dual: este es tu 5° corte con 50% OFF.\n`
     : booking.loyaltyStep
-    ? `✂️ Tarjeta Dual: con esta visita sumás tu sello ${booking.loyaltyStep} de 10.\n`
+    ? `Tarjeta Dual: con esta visita sumás tu sello ${booking.loyaltyStep} de 10.\n`
     : '';
 
   let subject = `Turno confirmado en Dual Barber · ${dateLong} ${booking.time} hs (${booking.code})`;
   let previewText =
-    `¡Hola ${booking.clientName}! Tu turno en *DUAL BARBER* quedó confirmado ✂️\n` +
+    `Hola ${booking.clientName}. Tu turno en *DUAL BARBER* quedó confirmado.\n` +
     `• Código: *${booking.code}*\n` +
     `• Servicio: ${booking.serviceName} (${booking.durationMinutes} min)\n` +
     `• Barbero: *${booking.barberName}*\n` +
@@ -870,7 +610,7 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
   if (event === 'reminder') {
     subject = `Recordatorio: tu turno en Dual Barber es hoy a las ${booking.time} hs (${booking.code})`;
     previewText =
-      `Hola ${booking.clientName}! ✂️ Te recordamos tu turno en *DUAL BARBER*:\n` +
+      `Hola ${booking.clientName}. Te recordamos tu turno en *DUAL BARBER*:\n` +
       `• Día y hora: *${dateLong} · ${booking.time} hs*\n` +
       `• Servicio: ${booking.serviceName} con *${booking.barberName}*\n` +
       `• Dirección: ${store.settings.address} (Villa Urquiza)\n` +
@@ -879,7 +619,7 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
       `\nModificar o cancelar hasta ${store.settings.cancelNoticeMinutes} min antes: ${manageUrl}`;
   } else if (event === 'rescheduled') {
     subject = `Turno reprogramado · ${dateLong} ${booking.time} hs (${booking.code})`;
-    previewText = `Hola ${booking.clientName}! Actualizamos tu turno *${booking.code}* en *DUAL BARBER* para el *${dateLong} · ${booking.time} hs* con ${booking.barberName}.`;
+    previewText = `Hola ${booking.clientName}. Actualizamos tu turno *${booking.code}* en *DUAL BARBER* para el *${dateLong} · ${booking.time} hs* con ${booking.barberName}.`;
   } else if (event === 'cancelled') {
     subject = `Turno cancelado · Dual Barber (${booking.code})`;
     previewText = `Hola ${booking.clientName}, confirmamos la cancelación de tu turno *${booking.code}* (${dateLong} ${booking.time} hs) en *DUAL BARBER*.`;
@@ -924,8 +664,14 @@ export function localRecordNotifications(store, booking, event = 'confirmation')
     created.push(log);
   }
 
-  if (event === 'confirmation') booking.confirmationSentAt = new Date().toISOString();
-  if (event === 'reminder') booking.reminderSentAt = new Date().toISOString();
+  if (store.notifications.length > 200) {
+    store.notifications = store.notifications.slice(0, 200);
+  }
+
+  if (created.some((l) => l.status === 'sent' || l.status === 'simulated')) {
+    if (event === 'confirmation') booking.confirmationSentAt = new Date().toISOString();
+    if (event === 'reminder') booking.reminderSentAt = new Date().toISOString();
+  }
   saveLocalStore(store);
   return created;
 }
@@ -941,7 +687,7 @@ export function localRunReminderSweep(store) {
 
   for (const bk of store.bookings) {
     if (bk.status !== 'confirmed' || bk.reminderSentAt) continue;
-    const apptMs = Date.parse(`${bk.date}T${bk.time}:00-03:00`);
+    const apptMs = getAppointmentUtcMs(bk.date, bk.time);
     const diff = apptMs - nowMs;
     if (diff > 10 * 60 * 1000 && diff <= windowMs) {
       logs.push(...localRecordNotifications(store, bk, 'reminder'));

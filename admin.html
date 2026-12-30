@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800;900&family=Cormorant+Garamond:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;900&family=Cormorant+Garamond:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
 
@@ -40,7 +40,7 @@
             id="admin-pin-input"
             class="pin-input"
             placeholder="••••"
-            maxlength="12"
+            maxlength="16"
             required
             autocomplete="current-password"
           />
@@ -49,7 +49,7 @@
           </button>
         </form>
 
-        <div class="login-hint">
+        <div class="login-hint" id="admin-login-hint" style="display: none">
           PIN inicial de demostración: <strong>2026</strong><br />
           (Se puede cambiar en cualquier momento desde Configuración)
         </div>

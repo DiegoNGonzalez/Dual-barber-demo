@@ -40,7 +40,7 @@ export function getBuenosAiresNow() {
   const hour = map.hour === '24' ? 0 : Number(map.hour);
   const minute = Number(map.minute);
   const dateStr = `${map.year}-${map.month}-${map.day}`;
-  const dow = new Date(Number(map.year), Number(map.month) - 1, Number(map.day)).getDay();
+  const dow = new Date(Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day))).getUTCDay();
   return {
     dateStr,
     dow,
@@ -51,16 +51,16 @@ export function getBuenosAiresNow() {
 
 export function addDays(dateStr, offset) {
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + offset);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
-    dt.getDate()
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + offset);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
   ).padStart(2, '0')}`;
 }
 
 export function getDayOfWeek(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, m - 1, d).getDay();
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
 const DOW_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
@@ -70,20 +70,20 @@ const MONTH_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Se
 export function formatDateShort(dateStr) {
   if (!dateStr) return '—';
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dow = new Date(y, m - 1, d).getDay();
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   return `${DOW_SHORT[dow]} ${d} ${MONTH_SHORT[m - 1]}`;
 }
 
 export function formatDateLong(dateStr) {
   if (!dateStr) return '—';
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dow = new Date(y, m - 1, d).getDay();
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   return `${DOW_LONG[dow]} ${d} de ${MONTH_SHORT[m - 1]}`;
 }
 
 export function getDateChipParts(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dow = new Date(y, m - 1, d).getDay();
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   return {
     dowShort: DOW_SHORT[dow],
     dayNum: String(d).padStart(2, '0'),
@@ -106,18 +106,42 @@ export function buildWhatsAppUrl(phone, message) {
   return `https://wa.me/${clean}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildGoogleCalendarUrl(booking, settings) {
-  const startDt = booking.date.replace(/-/g, '') + 'T' + booking.time.replace(':', '') + '00';
+function getEventBounds(booking) {
   const [h, m] = booking.time.split(':').map(Number);
-  const endMin = h * 60 + m + Number(booking.durationMinutes || 30);
+  const startDt = booking.date.replace(/-/g, '') + 'T' + booking.time.replace(':', '') + '00';
+  const endMinTotal = h * 60 + m + Number(booking.durationMinutes || 30);
+  const dayOffset = Math.floor(endMinTotal / 1440);
+  const endMin = endMinTotal % 1440;
+  const endDate = dayOffset > 0 ? addDays(booking.date, dayOffset) : booking.date;
   const endH = String(Math.floor(endMin / 60)).padStart(2, '0');
   const endM = String(endMin % 60).padStart(2, '0');
-  const endDt = booking.date.replace(/-/g, '') + 'T' + endH + endM + '00';
+  const endDt = endDate.replace(/-/g, '') + 'T' + endH + endM + '00';
+  return { startDt, endDt };
+}
+
+function escapeIcsText(str) {
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+export function buildGoogleCalendarUrl(booking, settings) {
+  const { startDt, endDt } = getEventBounds(booking);
+
+  let priceLine;
+  if (booking.loyaltyBenefit === 'free') {
+    priceLine = 'Precio: $0 (10° corte GRATIS · Tarjeta Dual)';
+  } else if (booking.loyaltyBenefit === 'half_off') {
+    const amt = booking.effectivePrice ?? Math.round(Number(booking.price || 0) * 0.5);
+    priceLine = `Precio: ${formatARS(amt)} (5° corte · 50% OFF Tarjeta Dual)`;
+  } else {
+    priceLine = `Precio: ${formatARS(booking.price)} (${formatARS(booking.cashPrice)} en efectivo con ${settings.cashDiscountPercent}% OFF)`;
+  }
 
   const title = `Turno Dual Barber · ${booking.serviceName}`;
-  const details = `Barbero: ${booking.barberName}\nCódigo de reserva: ${booking.code}\nPrecio: ${formatARS(
-    booking.price
-  )} (${formatARS(booking.cashPrice)} en efectivo con ${settings.cashDiscountPercent}% OFF)`;
+  const details = `Barbero: ${booking.barberName}\nCódigo de reserva: ${booking.code}\n${priceLine}`;
   const location = `${settings.address}, ${settings.city}`;
 
   const params = new URLSearchParams({
@@ -133,24 +157,21 @@ export function buildGoogleCalendarUrl(booking, settings) {
 }
 
 export function downloadICS(booking, settings) {
-  const startDt = booking.date.replace(/-/g, '') + 'T' + booking.time.replace(':', '') + '00';
-  const [h, m] = booking.time.split(':').map(Number);
-  const endMin = h * 60 + m + Number(booking.durationMinutes || 30);
-  const endH = String(Math.floor(endMin / 60)).padStart(2, '0');
-  const endM = String(endMin % 60).padStart(2, '0');
-  const endDt = booking.date.replace(/-/g, '') + 'T' + endH + endM + '00';
+  const { startDt, endDt } = getEventBounds(booking);
+  const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Dual Barber//Turnos Online//ES',
     'BEGIN:VEVENT',
-    `UID:${booking.code}@dualbarber.ar`,
+    `UID:${escapeIcsText(booking.code)}@dualbarber.ar`,
+    `DTSTAMP:${dtStamp}`,
     `DTSTART;TZID=America/Argentina/Buenos_Aires:${startDt}`,
     `DTEND;TZID=America/Argentina/Buenos_Aires:${endDt}`,
-    `SUMMARY:Turno Dual Barber - ${booking.serviceName}`,
-    `DESCRIPTION:Barbero: ${booking.barberName} | Código: ${booking.code}`,
-    `LOCATION:${settings.address}, ${settings.city}`,
+    `SUMMARY:${escapeIcsText(`Turno Dual Barber - ${booking.serviceName}`)}`,
+    `DESCRIPTION:${escapeIcsText(`Barbero: ${booking.barberName} | Código: ${booking.code}`)}`,
+    `LOCATION:${escapeIcsText(`${settings.address}, ${settings.city}`)}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ].join('\r\n');

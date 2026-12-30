@@ -1,4 +1,15 @@
 import {
+  getAppointmentUtcMs,
+  getAvailability as domainGetAvailability,
+  getBuenosAiresNow,
+  isValidEmail,
+  isValidIsoDate,
+  isValidTime,
+  normalizePhoneDigits,
+  pickBestBarberForSlot,
+  validateStoreShape,
+} from './domain.mjs';
+import {
   createClientSeed,
   loadLocalStore,
   localAdjustLoyalty,
@@ -9,7 +20,6 @@ import {
   localRecordNotifications,
   saveLocalStore,
 } from './seed-client.js';
-import { getBuenosAiresNow } from './utils.js';
 
 /**
  * Cliente API híbrido:
@@ -101,43 +111,72 @@ export async function getAvailability({ date, serviceId, barberId = 'any', exclu
   });
 }
 
-export async function getLoyaltyStatus(phone, serviceId = '') {
+export async function getLoyaltyStatus(phone, serviceId = '', { forNewBooking = false } = {}) {
   if (!useLocalMode) {
     const qs = new URLSearchParams({ phone });
     if (serviceId) qs.set('serviceId', serviceId);
+    if (forNewBooking) qs.set('forNewBooking', '1');
     return serverFetch(`/api/loyalty?${qs.toString()}`);
   }
   const store = loadLocalStore();
-  return { loyalty: localGetLoyaltyStatus(store, phone, serviceId || null) };
+  return {
+    loyalty: localGetLoyaltyStatus(store, phone, serviceId || null, {
+      includePending: forNewBooking,
+    }),
+  };
 }
 
 export async function createBooking(payload) {
   if (!useLocalMode) {
     return serverFetch('/api/bookings', { method: 'POST', body: JSON.stringify(payload) });
   }
+  if (!isValidEmail(String(payload.clientEmail || ''))) {
+    throw new Error('Ingresá un email válido para enviarte la confirmación.');
+  }
   const store = loadLocalStore();
-  const loyalty = localGetLoyaltyStatus(store, payload.clientPhone, payload.serviceId);
   const booking = localCreateBooking(store, payload, false);
+  const loyalty = localGetLoyaltyStatus(store, payload.clientPhone, payload.serviceId, {
+    includePending: true,
+    excludeBookingId: booking.id,
+  });
   const notifications = localRecordNotifications(store, booking, 'confirmation');
-  return { booking, notifications, loyalty };
+  return { booking, notifications, loyalty, manageToken: 'local-demo-manage' };
 }
 
-export async function lookupBookings(query) {
+export async function lookupBookings(query, manageToken = '') {
   if (!useLocalMode) {
-    return serverFetch(`/api/bookings/lookup?query=${encodeURIComponent(query)}`);
+    const qs = new URLSearchParams({ query });
+    if (manageToken) qs.set('k', manageToken);
+    return serverFetch(`/api/bookings/lookup?${qs.toString()}`);
   }
   const store = loadLocalStore();
   const upper = query.trim().toUpperCase();
-  const digits = query.replace(/\D/g, '');
-  const matches = store.bookings.filter((b) => {
-    if (b.code.toUpperCase() === upper) return true;
-    if (digits.length >= 7) {
-      const bd = (b.clientPhone || '').replace(/\D/g, '');
-      return bd.endsWith(digits.slice(-8)) || digits.endsWith(bd.slice(-8));
-    }
-    return false;
-  });
-  return { bookings: matches };
+  const digits = normalizePhoneDigits(query);
+  const matches = store.bookings
+    .filter((b) => {
+      if (b.code.toUpperCase() === upper) return true;
+      if (digits.length >= 7) {
+        const bd = normalizePhoneDigits(b.clientPhone);
+        return bd.length >= 7 && (bd.endsWith(digits.slice(-8)) || digits.endsWith(bd.slice(-8)));
+      }
+      return false;
+    })
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+
+  const phoneForLoyalty =
+    (matches.length > 0 && matches[0].clientPhone) || (digits.length >= 7 ? query : '');
+  const loyalty = phoneForLoyalty ? localGetLoyaltyStatus(store, phoneForLoyalty) : null;
+  return { bookings: matches, loyalty };
+}
+
+function verifyLocalManageAccess(bk, { phoneLast4 = '', manageToken = '' } = {}) {
+  if (manageToken === 'local-demo-manage') return;
+  const bkDigits = normalizePhoneDigits(bk.clientPhone);
+  const cleanLast4 = normalizePhoneDigits(phoneLast4);
+  if (cleanLast4.length === 4 && bkDigits.length >= 4 && bkDigits.endsWith(cleanLast4)) {
+    return;
+  }
+  throw new Error('Para modificar o cancelar este turno, confirmá los últimos 4 dígitos de tu WhatsApp.');
 }
 
 export async function rescheduleBooking(code, payload) {
@@ -150,30 +189,74 @@ export async function rescheduleBooking(code, payload) {
   const store = loadLocalStore();
   const bk = store.bookings.find((b) => b.code.toUpperCase() === code.toUpperCase());
   if (!bk) throw new Error('Reserva no encontrada.');
+  verifyLocalManageAccess(bk, payload);
+
+  if (bk.status !== 'confirmed') {
+    throw new Error('Solo se pueden modificar turnos confirmados.');
+  }
   const maxMods = Number(store.settings.maxModifications || 4);
   if ((bk.modificationsCount || 0) >= maxMods) {
     throw new Error(`Alcanzaste el límite de ${maxMods} modificaciones.`);
   }
-  const barber = store.barbers.find((b) => b.id === (payload.barberId || bk.barberId)) || store.barbers[0];
+  const cancelNoticeMin = Number(store.settings.cancelNoticeMinutes || 60);
+  if (getAppointmentUtcMs(bk.date, bk.time) - Date.now() < cancelNoticeMin * 60 * 1000) {
+    throw new Error(
+      `Los turnos solo pueden modificarse con al menos ${cancelNoticeMin} minutos de anticipación.`
+    );
+  }
+  if (!isValidIsoDate(payload.date) || !isValidTime(payload.time)) {
+    throw new Error('Elegí una fecha y horario válidos.');
+  }
+  const targetBarber = payload.barberId || bk.barberId;
+  const avail = domainGetAvailability(store, {
+    date: payload.date,
+    serviceId: bk.serviceId,
+    barberId: targetBarber,
+    excludeBookingId: bk.id,
+  });
+  if (avail.error) throw new Error(avail.error);
+  const slotMatch = (avail.slots || []).find((s) => s.time === payload.time);
+  if (!slotMatch) {
+    throw new Error('El nuevo horario elegido ya no está disponible.');
+  }
+  const chosenBarberId = pickBestBarberForSlot(store, slotMatch.availableBarberIds, payload.date);
+  const barber = store.barbers.find((b) => b.id === chosenBarberId);
   bk.date = payload.date;
   bk.time = payload.time;
   bk.barberId = barber.id;
   bk.barberName = barber.name;
   bk.modificationsCount = (bk.modificationsCount || 0) + 1;
   bk.reminderSentAt = null;
+  bk.updatedAt = new Date().toISOString();
   saveLocalStore(store);
   localRecordNotifications(store, bk, 'rescheduled');
   return { booking: bk };
 }
 
-export async function cancelBooking(code) {
+export async function cancelBooking(code, { phoneLast4 = '', manageToken = '' } = {}) {
   if (!useLocalMode) {
-    return serverFetch(`/api/bookings/${encodeURIComponent(code)}/cancel`, { method: 'POST' });
+    return serverFetch(`/api/bookings/${encodeURIComponent(code)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ phoneLast4, manageToken }),
+    });
   }
   const store = loadLocalStore();
   const bk = store.bookings.find((b) => b.code.toUpperCase() === code.toUpperCase());
   if (!bk) throw new Error('Reserva no encontrada.');
+  verifyLocalManageAccess(bk, { phoneLast4, manageToken });
+
+  if (bk.status !== 'confirmed') {
+    throw new Error('Este turno ya no está activo.');
+  }
+  const cancelNoticeMin = Number(store.settings.cancelNoticeMinutes || 60);
+  if (getAppointmentUtcMs(bk.date, bk.time) - Date.now() < cancelNoticeMin * 60 * 1000) {
+    throw new Error(
+      `Para cancelar con menos de ${cancelNoticeMin} minutos de anticipación, avisanos por WhatsApp.`
+    );
+  }
   bk.status = 'cancelled';
+  bk.cancelledBy = 'client';
+  bk.updatedAt = new Date().toISOString();
   saveLocalStore(store);
   localRecordNotifications(store, bk, 'cancelled');
   return { booking: bk };
@@ -220,8 +303,11 @@ export async function getAdminState() {
     }
   }
   const store = loadLocalStore();
+  const safeSettings = { ...store.settings };
+  delete safeSettings.adminPin;
   return {
     ...store,
+    settings: safeSettings,
     loyaltyAccounts: store.loyaltyAccounts || [],
     notifications: store.notifications || [],
     notificationProviders: {
@@ -264,12 +350,20 @@ export async function adminUpdateBooking(id, patch) {
   const store = loadLocalStore();
   const bk = store.bookings.find((b) => b.id === id);
   if (!bk) throw new Error('Turno no encontrado.');
+  if (patch.date || patch.time || patch.barberId) {
+    bk.reminderSentAt = null;
+  }
   Object.assign(bk, patch);
   let loyaltyAccount = null;
   const srv = store.services.find((s) => s.id === bk.serviceId);
   const eligible =
     bk.loyaltyEligible !== undefined ? Boolean(bk.loyaltyEligible) : srv ? srv.loyaltyEligible !== false : true;
-  if (bk.status === 'completed' && eligible && !bk.loyaltyStampAwarded && (bk.clientPhone || '').replace(/\D/g, '').length >= 7) {
+  if (
+    bk.status === 'completed' &&
+    eligible &&
+    !bk.loyaltyStampAwarded &&
+    normalizePhoneDigits(bk.clientPhone).length >= 7
+  ) {
     loyaltyAccount = localAdjustLoyalty(store, {
       phone: bk.clientPhone,
       clientName: bk.clientName,
@@ -302,7 +396,7 @@ export async function adminCreateService(payload) {
     active: true,
     order: store.services.length + 1,
     includes: payload.includes || [],
-    image: payload.image || 'assets/work-fade-1.png',
+    image: payload.image || 'assets/work-fade-1.jpg',
   };
   store.services.push(srv);
   saveLocalStore(store);
@@ -419,10 +513,24 @@ export async function adminUpdateSettings(patch) {
     return serverFetch('/api/admin/settings', { method: 'PATCH', body: JSON.stringify(patch) });
   }
   const store = loadLocalStore();
-  if (patch.newAdminPin) store.settings.adminPin = patch.newAdminPin;
-  Object.assign(store.settings, patch);
+  const { newAdminPin, notifications, loyalty, hours, ...rest } = patch || {};
+  Object.assign(store.settings, rest);
+  if (notifications && typeof notifications === 'object') {
+    store.settings.notifications = { ...(store.settings.notifications || {}), ...notifications };
+  }
+  if (loyalty && typeof loyalty === 'object') {
+    store.settings.loyalty = { ...(store.settings.loyalty || {}), ...loyalty };
+  }
+  if (hours && typeof hours === 'object') {
+    store.settings.hours = { ...(store.settings.hours || {}), ...hours };
+  }
+  if (newAdminPin && String(newAdminPin).trim().length >= 4) {
+    store.settings.adminPin = String(newAdminPin).trim().slice(0, 16);
+  }
   saveLocalStore(store);
-  return { settings: store.settings };
+  const safe = { ...store.settings };
+  delete safe.adminPin;
+  return { settings: safe };
 }
 
 export async function adminSyncGoogleReviews() {
@@ -460,7 +568,21 @@ export async function adminImportBackup(data) {
   if (!useLocalMode) {
     return serverFetch('/api/admin/import', { method: 'POST', body: JSON.stringify(data) });
   }
-  saveLocalStore(data);
+  const check = validateStoreShape(data);
+  if (!check.ok) throw new Error(check.error);
+  const current = loadLocalStore();
+  const clean = {
+    version: data.version || current.version || 6,
+    settings: { ...data.settings, adminPin: current.settings.adminPin },
+    services: data.services,
+    barbers: data.barbers,
+    reviews: data.reviews,
+    blocks: data.blocks,
+    bookings: data.bookings,
+    loyaltyAccounts: Array.isArray(data.loyaltyAccounts) ? data.loyaltyAccounts : [],
+    notifications: Array.isArray(data.notifications) ? data.notifications.slice(0, 200) : [],
+  };
+  saveLocalStore(clean);
   return { ok: true };
 }
 

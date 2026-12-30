@@ -41,12 +41,43 @@ const state = {
   liveLoyalty: null,
   lookupLoyalty: null,
   confirmedBooking: null,
+  confirmedManageToken: '',
   lastNotifications: [],
+  lookupManageToken: '',
+  lookupLast4: '',
+  pendingCancelCode: null,
   reschedulingCode: null,
   rescheduleDate: null,
   rescheduleTime: null,
   rescheduleSlots: [],
 };
+
+let slotsSeq = 0;
+
+const DAY_NAMES_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const DAY_NAMES_PLURAL = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];
+
+function formatWorkDaysShort(workDays) {
+  const sorted = [...(workDays || [])].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  if (sorted.length === 0) return 'Consultar días';
+  if (sorted.length === 5 && sorted.join(',') === '2,3,4,5,6') return 'Mar a Sáb';
+  return sorted.map((d) => DAY_NAMES_SHORT[d]).join(', ');
+}
+
+function formatOpenDaysShort(hours) {
+  const openDays = [1, 2, 3, 4, 5, 6, 0].filter((d) => hours?.[String(d)]?.open);
+  return formatWorkDaysShort(openDays);
+}
+
+function formatClosedDaysNote(hours) {
+  const closed = [1, 2, 3, 4, 5, 6, 0].filter((d) => !hours?.[String(d)]?.open);
+  if (closed.length === 0) return 'Abrimos todos los días';
+  const names = closed.map((d) => DAY_NAMES_PLURAL[d]);
+  if (names.length === 1) return `Los ${names[0]} cerramos`;
+  const last = names.pop();
+  const joined = `${names.join(', ')} y ${last}`;
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)} cerramos`;
+}
 
 // ==========================================
 // INICIALIZACIÓN
@@ -79,10 +110,12 @@ async function init() {
     renderBookingStep();
     updateSummary();
 
-    // Si el cliente entra desde el link del mail o WhatsApp (?turno=DUAL-XXXX), abrir Mis Turnos
-    const urlCode = new URLSearchParams(window.location.search).get('turno');
+    // Si el cliente entra desde el link del mail o WhatsApp (?turno=DUAL-XXXXXX&k=TOKEN), abrir Mis Turnos
+    const params = new URLSearchParams(window.location.search);
+    const urlCode = params.get('turno');
+    const urlToken = params.get('k') || '';
     if (urlCode) {
-      openMyBookingsModal(urlCode);
+      openMyBookingsModal(urlCode, urlToken);
     }
   } catch (err) {
     console.error(err);
@@ -246,6 +279,13 @@ function setupHeaderAndMenu() {
     openMyBookingsModal();
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (mobileMenu.classList.contains('is-open')) closeMobile();
+    const modal = document.getElementById('modal-my-bookings');
+    if (modal && modal.classList.contains('is-open')) closeMyBookingsModal();
+  });
+
   // Navegación entre pasos de reserva
   document.querySelectorAll('.step-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -318,7 +358,7 @@ function renderServices() {
       return `
         <article class="service-card">
           <div class="service-card__media">
-            <img src="${esc(srv.image || 'assets/work-fade-1.png')}" alt="${esc(srv.name)} en Dual Barber" loading="lazy" />
+            <img src="${esc(srv.image || 'assets/work-fade-1.jpg')}" alt="${esc(srv.name)} en Dual Barber" loading="lazy" />
             <span class="service-card__duration tabular-nums">${esc(srv.durationMinutes)} min</span>
             ${srv.badge ? `<span class="service-card__badge">${esc(srv.badge)}</span>` : ''}
           </div>
@@ -361,6 +401,7 @@ function renderServices() {
   grid.querySelectorAll('[data-pick-service]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.confirmedBooking = null;
+      state.confirmedManageToken = '';
       state.selectedServiceId = btn.dataset.pickService;
       state.selectedTime = null;
       state.liveLoyalty = null;
@@ -372,11 +413,10 @@ function renderServices() {
 
 function renderTeam() {
   const grid = document.getElementById('team-grid');
-  const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
   grid.innerHTML = state.barbers
     .map((b) => {
-      const daysText = (b.workDays || []).map((d) => dayNames[d]).join(', ');
+      const daysText = formatWorkDaysShort(b.workDays);
       return `
         <article class="barber-card">
           <div class="barber-card__photo">
@@ -404,6 +444,7 @@ function renderTeam() {
   grid.querySelectorAll('[data-pick-barber]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.confirmedBooking = null;
+      state.confirmedManageToken = '';
       state.selectedBarberId = btn.dataset.pickBarber;
       state.selectedTime = null;
       goToStep(3);
@@ -451,6 +492,14 @@ function renderLocationAndHours() {
   document.getElementById('loc-address').textContent = s.address;
   document.getElementById('loc-reference').textContent = s.addressReference;
   document.getElementById('map-directions-link').href = s.googleMapsUrl;
+
+  const mapIframe = document.getElementById('google-map-iframe');
+  if (mapIframe && s.googleMapsEmbedQuery) {
+    const nextSrc = `https://www.google.com/maps?q=${encodeURIComponent(s.googleMapsEmbedQuery)}&output=embed`;
+    if (mapIframe.getAttribute('src') !== nextSrc) {
+      mapIframe.setAttribute('src', nextSrc);
+    }
+  }
 
   const todayDow = getBuenosAiresNow().dow;
   const order = [1, 2, 3, 4, 5, 6, 0]; // Lunes a Domingo
@@ -673,7 +722,7 @@ function renderStep2Barber(container) {
             <img class="barber-option__avatar" src="${esc(b.photo)}" alt="${esc(b.name)}" />
             <div>
               <div class="barber-option__name">${esc(b.name)}</div>
-              <div class="barber-option__role">${esc(b.nickname)} · Mar a Sáb</div>
+              <div class="barber-option__role">${esc(b.nickname)} · ${esc(formatWorkDaysShort(b.workDays))}</div>
             </div>
           </button>
         `
@@ -701,6 +750,9 @@ function renderStep2Barber(container) {
 
 function getOpenWeeks() {
   const today = getBuenosAiresNow().dateStr;
+  const todayParts = getDateChipParts(today);
+  const currentMondayKey = addDays(today, -((todayParts.dow + 6) % 7));
+  const nextMondayKey = addDays(currentMondayKey, 7);
   const horizon = Number(state.settings.bookingHorizonDays || 21);
   const weeksMap = new Map();
 
@@ -710,7 +762,6 @@ function getOpenWeeks() {
     const dayCfg = state.settings.hours[String(parts.dow)];
     if (!dayCfg || !dayCfg.open) continue;
 
-    // Agrupar por lunes de la semana calendario (Lun=0 ... Dom=6)
     const daysSinceMonday = (parts.dow + 6) % 7;
     const mondayKey = addDays(dt, -daysSinceMonday);
     if (!weeksMap.has(mondayKey)) {
@@ -734,8 +785,8 @@ function getOpenWeeks() {
         : `${Number(first.dayNum)} ${first.monthShort} — ${Number(last.dayNum)} ${last.monthShort}`;
 
     let title = `Semana del ${rangeLabel}`;
-    if (idx === 0) title = `Esta semana · ${rangeLabel}`;
-    else if (idx === 1) title = `Próxima semana · ${rangeLabel}`;
+    if (w.mondayKey === currentMondayKey) title = `Esta semana · ${rangeLabel}`;
+    else if (w.mondayKey === nextMondayKey) title = `Próxima semana · ${rangeLabel}`;
 
     return { ...w, index: idx, title, rangeLabel };
   });
@@ -769,7 +820,7 @@ function renderStep3DateTime(container) {
       if (list.length === 0) return '';
       return `
         <div class="slots-group">
-          <div class="slots-group__label">${label}</div>
+          <div class="slots-group__label">${esc(label)}</div>
           <div class="slots-grid">
             ${list
               .map(
@@ -789,8 +840,19 @@ function renderStep3DateTime(container) {
       `;
     };
 
-    slotsHtml = renderGroup('Mediodía (11:00 — 14:30)', morning) + renderGroup('Tarde (15:00 — 19:30)', afternoon);
+    const morningLabel =
+      morning.length > 0
+        ? `Mediodía (${morning[0].time} — ${morning[morning.length - 1].time})`
+        : '';
+    const afternoonLabel =
+      afternoon.length > 0
+        ? `Tarde (${afternoon[0].time} — ${afternoon[afternoon.length - 1].time})`
+        : '';
+
+    slotsHtml = renderGroup(morningLabel, morning) + renderGroup(afternoonLabel, afternoon);
   }
+
+  const closedNote = formatClosedDaysNote(state.settings.hours);
 
   container.innerHTML = `
     <h3 class="step-heading">3. Elegí día y horario</h3>
@@ -826,7 +888,7 @@ function renderStep3DateTime(container) {
           )
           .join('')}
       </div>
-      <div class="week-picker__note">Lunes y domingos cerramos · Usá “Sig. →” para ver la próxima semana.</div>
+      <div class="week-picker__note">${esc(closedNote)} · Usá “Sig. →” para ver la próxima semana.</div>
     </div>
 
     <div id="slots-container">${slotsHtml}</div>
@@ -884,19 +946,24 @@ function renderStep3DateTime(container) {
 
 async function loadSlotsForSelectedDate() {
   if (!state.selectedServiceId || !state.selectedDate) return;
+  const seq = ++slotsSeq;
   state.loadingSlots = true;
   if (state.step === 3) renderBookingStep();
 
   try {
-    state.availability = await getAvailability({
+    const avail = await getAvailability({
       date: state.selectedDate,
       serviceId: state.selectedServiceId,
       barberId: state.selectedBarberId,
     });
+    if (seq !== slotsSeq) return;
+    state.availability = avail;
   } catch (err) {
+    if (seq !== slotsSeq) return;
     state.availability = { closed: false, slots: [] };
     showToast(err.message || 'Error consultando horarios.', 'error');
   } finally {
+    if (seq !== slotsSeq) return;
     state.loadingSlots = false;
     if (state.step === 3) renderBookingStep();
   }
@@ -925,7 +992,7 @@ function renderStep4LoyaltyBanner(bannerEl) {
       <div class="loyalty-inline-banner loyalty-inline-banner--reward">
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem">
           <span class="loyalty-badge-pill">10° CORTE · GRATIS</span>
-          <strong>${esc(loy.clientName || 'Cliente Dual')} · 9/10 sellos</strong>
+          <strong>${esc(loy.clientName || 'Cliente Dual')} · ${loy.stamps}/10 sellos</strong>
         </div>
         Este turno va por nuestra cuenta (<strong>$0</strong>) gracias a tu Tarjeta Dual. Cuando vengas, arrancás una tarjeta nueva.
       </div>
@@ -938,7 +1005,7 @@ function renderStep4LoyaltyBanner(bannerEl) {
       <div class="loyalty-inline-banner loyalty-inline-banner--reward">
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem">
           <span class="loyalty-badge-pill">5° CORTE · 50% OFF</span>
-          <strong>${esc(loy.clientName || 'Cliente Dual')} · 4/10 sellos</strong>
+          <strong>${esc(loy.clientName || 'Cliente Dual')} · ${loy.stamps}/10 sellos</strong>
         </div>
         Te queda en <strong class="tabular-nums">${formatARS(
           loy.effectivePrice
@@ -949,8 +1016,20 @@ function renderStep4LoyaltyBanner(bannerEl) {
   }
 
   const who = loy.found && loy.clientName ? `${esc(loy.clientName)} · ` : '';
+  if (loy.pendingRewardCode) {
+    bannerEl.innerHTML = `
+      <div class="loyalty-inline-banner">
+        <strong>Tarjeta Dual (${who}${loy.stamps}/10):</strong>
+        ya tenés reservado tu beneficio (<strong>${esc(loy.pendingRewardLabel)}</strong>) en el turno
+        <strong class="tabular-nums">${esc(loy.pendingRewardCode)}</strong>.
+        Este nuevo turno se cobra normal y suma tu sello <strong>#${loy.nextStep}/10</strong>.
+      </div>
+    `;
+    return;
+  }
+
   const nextMilestone =
-    loy.stamps < 4
+    loy.remainingToHalfOff !== null && loy.remainingToHalfOff > 0
       ? `Te ${loy.remainingToHalfOff === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToHalfOff} cortes más`} después de este para el 50% OFF.`
       : `Te ${loy.remainingToFree === 1 ? 'falta 1 corte más' : `faltan ${loy.remainingToFree} cortes más`} después de este para tu corte gratis.`;
 
@@ -1013,7 +1092,7 @@ function renderStep4ClientForm(container) {
     goToStep(3);
   });
 
-  // Detección automática en vivo de Tarjeta Dual al escribir WhatsApp
+  // Detección automática en vivo de Tarjeta Dual al escribir WhatsApp (considera turnos pendientes)
   const phoneInput = container.querySelector('#client-phone');
   const bannerEl = container.querySelector('#step4-loyalty-banner');
   let loyaltyTimer = null;
@@ -1030,7 +1109,9 @@ function renderStep4ClientForm(container) {
     }
     const seq = ++loyaltySeq;
     try {
-      const { loyalty } = await getLoyaltyStatus(raw, state.selectedServiceId);
+      const { loyalty } = await getLoyaltyStatus(raw, state.selectedServiceId, {
+        forNewBooking: true,
+      });
       if (seq !== loyaltySeq) return;
       state.liveLoyalty = loyalty;
       renderStep4LoyaltyBanner(bannerEl);
@@ -1072,6 +1153,7 @@ function renderStep4ClientForm(container) {
         notes: fd.get('notes'),
       });
       state.confirmedBooking = res.booking;
+      state.confirmedManageToken = res.manageToken || '';
       state.lastNotifications = res.notifications || [];
       if (res.loyalty) state.liveLoyalty = res.loyalty;
       updateSummary();
@@ -1137,18 +1219,34 @@ function renderReceipt(container) {
 
   const statusItems = [];
   if (ntf.emailEnabled && bk.clientEmail) {
-    statusItems.push(
-      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Confirmación por <strong>mail</strong> a <strong>${esc(
-        bk.clientEmail
-      )}</strong>${emailLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
-    );
+    if (emailLog?.status === 'failed') {
+      statusItems.push(
+        `<li><span style="color: #e6887c; display: inline-flex">${ICONS.x(14)}</span> <span>No se pudo enviar el mail a <strong>${esc(
+          bk.clientEmail
+        )}</strong>. Guardá tu código <strong>${esc(bk.code)}</strong>.</span></li>`
+      );
+    } else {
+      statusItems.push(
+        `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Confirmación por <strong>mail</strong> a <strong>${esc(
+          bk.clientEmail
+        )}</strong>${emailLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
+      );
+    }
   }
   if (ntf.whatsappEnabled && bk.clientPhone) {
-    statusItems.push(
-      `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Mensaje por <strong>WhatsApp</strong> al <strong>${esc(
-        bk.clientPhone
-      )}</strong>${waLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
-    );
+    if (waLog?.status === 'failed') {
+      statusItems.push(
+        `<li><span style="color: #e6887c; display: inline-flex">${ICONS.x(14)}</span> <span>No se pudo enviar el WhatsApp al <strong>${esc(
+          bk.clientPhone
+        )}</strong>. Guardá tu código <strong>${esc(bk.code)}</strong>.</span></li>`
+      );
+    } else {
+      statusItems.push(
+        `<li><span style="color: var(--status-success); display: inline-flex">${ICONS.check(14)}</span> <span>Mensaje por <strong>WhatsApp</strong> al <strong>${esc(
+          bk.clientPhone
+        )}</strong>${waLog?.status === 'simulated' ? ' <em>(vista previa demo)</em>' : ''}</span></li>`
+      );
+    }
   }
   if (ntf.sendReminder) {
     statusItems.push(
@@ -1231,10 +1329,11 @@ function renderReceipt(container) {
 
   container.querySelector('#btn-download-ics').addEventListener('click', () => downloadICS(bk, s));
   container.querySelector('#btn-manage-this-booking').addEventListener('click', () => {
-    openMyBookingsModal(bk.code);
+    openMyBookingsModal(bk.code, state.confirmedManageToken);
   });
   container.querySelector('#btn-new-booking').addEventListener('click', () => {
     state.confirmedBooking = null;
+    state.confirmedManageToken = '';
     state.lastNotifications = [];
     state.liveLoyalty = null;
     state.selectedTime = null;
@@ -1260,19 +1359,30 @@ function setupMyBookingsModal() {
     e.preventDefault();
     const q = document.getElementById('lookup-input').value.trim();
     if (!q) return;
-    await runLookup(q);
+    state.lookupManageToken = '';
+    state.pendingCancelCode = null;
+    state.reschedulingCode = null;
+    await runLookup(q, '');
   });
 }
 
-function openMyBookingsModal(prefillCode = '') {
+function openMyBookingsModal(prefillCode = '', manageToken = '') {
   const backdrop = document.getElementById('modal-my-bookings');
   backdrop.classList.add('is-open');
   backdrop.setAttribute('aria-hidden', 'false');
   const targetCode = prefillCode || state.confirmedBooking?.code || '';
+  const targetToken =
+    manageToken ||
+    (!prefillCode || prefillCode === state.confirmedBooking?.code
+      ? state.confirmedManageToken
+      : '');
   if (targetCode) {
     const inp = document.getElementById('lookup-input');
     inp.value = targetCode;
-    runLookup(targetCode);
+    state.lookupManageToken = targetToken || '';
+    state.pendingCancelCode = null;
+    state.reschedulingCode = null;
+    runLookup(targetCode, state.lookupManageToken);
   }
 }
 
@@ -1281,28 +1391,26 @@ function closeMyBookingsModal() {
   backdrop.classList.remove('is-open');
   backdrop.setAttribute('aria-hidden', 'true');
   state.reschedulingCode = null;
+  state.pendingCancelCode = null;
 }
 
-async function runLookup(query) {
+function needsPhoneVerification() {
+  return !state.lookupManageToken && !(state.lookupLast4 && state.lookupLast4.length === 4);
+}
+
+async function runLookup(query, manageToken = state.lookupManageToken) {
   const box = document.getElementById('lookup-results');
   box.innerHTML = `<p style="font-size: 0.86rem; color: var(--ink-light-secondary)">Buscando tus reservas...</p>`;
   state.lookupLoyalty = null;
+  const digits = query.replace(/\D/g, '');
+  state.lookupLast4 = digits.length >= 7 ? digits.slice(-4) : '';
+
   try {
-    const { bookings } = await lookupBookings(query);
-    const phoneForLoyalty =
-      (bookings && bookings.length > 0 && bookings[0].clientPhone) ||
-      (query.replace(/\D/g, '').length >= 8 ? query : '');
+    const res = await lookupBookings(query, manageToken);
+    const bookings = res.bookings || [];
+    state.lookupLoyalty = res.loyalty || null;
 
-    if (phoneForLoyalty) {
-      try {
-        const res = await getLoyaltyStatus(phoneForLoyalty);
-        state.lookupLoyalty = res.loyalty || null;
-      } catch {
-        state.lookupLoyalty = null;
-      }
-    }
-
-    if (!bookings || bookings.length === 0) {
+    if (bookings.length === 0) {
       if (state.lookupLoyalty && state.lookupLoyalty.found) {
         box.innerHTML = `
           <div style="margin-bottom: 1rem">
@@ -1316,7 +1424,7 @@ async function runLookup(query) {
       }
       box.innerHTML = `<p style="font-size: 0.88rem; color: var(--ink-light-secondary)">No encontramos nada con “${esc(
         query
-      )}”. Fijate si el código (ej. DUAL-6342) o el WhatsApp están bien escritos.</p>`;
+      )}”. Fijate si el código (ej. DUAL-K7M4P9) o el WhatsApp están bien escritos.</p>`;
       return;
     }
     renderLookupCards(bookings, query);
@@ -1328,6 +1436,11 @@ async function runLookup(query) {
 function renderLookupCards(bookings, originalQuery) {
   const box = document.getElementById('lookup-results');
   const maxMods = Number(state.settings?.maxModifications || 4);
+  const horizon = Number(state.settings?.bookingHorizonDays || 21);
+  const todayStr = getBuenosAiresNow().dateStr;
+  const maxDateStr = addDays(todayStr, Math.max(1, horizon) - 1);
+  const openDaysLabel = formatOpenDaysShort(state.settings?.hours);
+  const requireLast4 = needsPhoneVerification();
 
   const loyaltyCardHtml = state.lookupLoyalty
     ? `<div style="margin-bottom: 1rem">${renderLoyaltyCardMarkup(state.lookupLoyalty, { compact: true })}</div>`
@@ -1338,6 +1451,7 @@ function renderLookupCards(bookings, originalQuery) {
       const canEdit = bk.status === 'confirmed';
       const remaining = Math.max(0, maxMods - Number(bk.modificationsCount || 0));
       const isEditing = state.reschedulingCode === bk.code;
+      const isCancelling = state.pendingCancelCode === bk.code;
 
       let priceText = `${formatARS(bk.price)} (${formatARS(bk.cashPrice)} efvo.)`;
       if (bk.loyaltyBenefit === 'free') {
@@ -1363,7 +1477,7 @@ function renderLookupCards(bookings, originalQuery) {
           </div>
 
           ${
-            canEdit && !isEditing
+            canEdit && !isEditing && !isCancelling
               ? `<div style="display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.95rem; align-items: center">
                   <button type="button" class="btn btn--outline-light btn--sm" data-start-reschedule="${esc(
                     bk.code
@@ -1380,12 +1494,33 @@ function renderLookupCards(bookings, originalQuery) {
           }
 
           ${
+            isCancelling
+              ? `<div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-dark)">
+                  <p style="font-size: 0.84rem; color: var(--ink-light-secondary); margin-bottom: 0.65rem">
+                    Confirmá la cancelación del turno <strong>${esc(bk.code)}</strong>${
+                  requireLast4 ? ' ingresando los últimos 4 dígitos de tu WhatsApp' : ''
+                }:
+                  </p>
+                  <div style="display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center">
+                    ${
+                      requireLast4
+                        ? `<input type="tel" inputmode="numeric" maxlength="4" class="form-input tabular-nums" id="cancel-last4-input" placeholder="Últimos 4 dígitos" style="max-width: 170px; padding: 0.5rem 0.7rem; font-size: 0.86rem" />`
+                        : ''
+                    }
+                    <button type="button" class="btn btn--danger btn--sm" id="btn-confirm-cancel-bk">Confirmar cancelación</button>
+                    <button type="button" class="btn btn--ghost btn--sm" id="btn-abort-cancel-bk">Volver</button>
+                  </div>
+                </div>`
+              : ''
+          }
+
+          ${
             isEditing
               ? `<div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-dark)">
                   <div style="display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.8rem">
                     <input type="date" class="form-input" style="max-width: 190px" id="resched-date-input" value="${esc(
                       state.rescheduleDate || bk.date
-                    )}" min="${esc(getBuenosAiresNow().dateStr)}" />
+                    )}" min="${esc(todayStr)}" max="${esc(maxDateStr)}" />
                     <button type="button" class="btn btn--ghost btn--sm" id="btn-cancel-resched">Volver</button>
                   </div>
                   <div class="slots-grid" id="resched-slots-grid">
@@ -1400,10 +1535,17 @@ function renderLookupCards(bookings, originalQuery) {
                             `
                             )
                             .join('')
-                        : `<span style="grid-column: 1 / -1; font-size: 0.84rem; color: var(--ink-light-muted)">No hay horarios libres ese día. Elegí otra fecha (Mar a Sáb).</span>`
+                        : `<span style="grid-column: 1 / -1; font-size: 0.84rem; color: var(--ink-light-muted)">No hay horarios libres ese día. Elegí otra fecha (${esc(
+                            openDaysLabel
+                          )}).</span>`
                     }
                   </div>
-                  <div style="margin-top: 0.9rem">
+                  <div style="margin-top: 0.9rem; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center">
+                    ${
+                      requireLast4
+                        ? `<input type="tel" inputmode="numeric" maxlength="4" class="form-input tabular-nums" id="resched-last4-input" placeholder="Últimos 4 del WhatsApp" style="max-width: 190px; padding: 0.5rem 0.7rem; font-size: 0.86rem" />`
+                        : ''
+                    }
                     <button type="button" class="btn btn--accent btn--sm" id="btn-confirm-resched" ${
                       !state.rescheduleTime ? 'disabled' : ''
                     }>Guardar nuevo horario</button>
@@ -1421,26 +1563,70 @@ function renderLookupCards(bookings, originalQuery) {
   box.querySelectorAll('[data-cancel-code]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const code = btn.dataset.cancelCode;
+      if (requireLast4) {
+        state.reschedulingCode = null;
+        state.pendingCancelCode = code;
+        renderLookupCards(bookings, originalQuery);
+        document.getElementById('cancel-last4-input')?.focus();
+        return;
+      }
       if (!confirm(`¿Seguro que querés cancelar el turno ${code}?`)) return;
+      btn.disabled = true;
       try {
-        await cancelBooking(code);
+        await cancelBooking(code, {
+          phoneLast4: state.lookupLast4,
+          manageToken: state.lookupManageToken,
+        });
         showToast(`Turno ${code} cancelado correctamente.`, 'success');
-        await runLookup(originalQuery);
+        await runLookup(originalQuery, state.lookupManageToken);
         if (state.step === 3) loadSlotsForSelectedDate();
       } catch (err) {
         showToast(err.message, 'error');
+        btn.disabled = false;
       }
     });
   });
 
+  const confirmCancelBtn = document.getElementById('btn-confirm-cancel-bk');
+  if (confirmCancelBtn && state.pendingCancelCode) {
+    confirmCancelBtn.addEventListener('click', async () => {
+      const code = state.pendingCancelCode;
+      const last4 = (document.getElementById('cancel-last4-input')?.value || '').replace(/\D/g, '');
+      if (last4.length !== 4) {
+        showToast('Ingresá los últimos 4 dígitos de tu WhatsApp.', 'error');
+        return;
+      }
+      confirmCancelBtn.disabled = true;
+      try {
+        await cancelBooking(code, { phoneLast4: last4, manageToken: state.lookupManageToken });
+        state.lookupLast4 = last4;
+        state.pendingCancelCode = null;
+        showToast(`Turno ${code} cancelado correctamente.`, 'success');
+        await runLookup(originalQuery, state.lookupManageToken);
+        if (state.step === 3) loadSlotsForSelectedDate();
+      } catch (err) {
+        showToast(err.message, 'error');
+        confirmCancelBtn.disabled = false;
+      }
+    });
+  }
+
+  const abortCancelBtn = document.getElementById('btn-abort-cancel-bk');
+  if (abortCancelBtn) {
+    abortCancelBtn.addEventListener('click', () => {
+      state.pendingCancelCode = null;
+      renderLookupCards(bookings, originalQuery);
+    });
+  }
+
   box.querySelectorAll('[data-start-reschedule]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      state.pendingCancelCode = null;
       state.reschedulingCode = btn.dataset.startReschedule;
       state.rescheduleDate = btn.dataset.date;
       state.rescheduleTime = null;
       await loadRescheduleSlots(btn.dataset.srv, btn.dataset.barber, btn.dataset.id);
       renderLookupCards(bookings, originalQuery);
-      wireRescheduleControls(bookings, originalQuery);
     });
   });
 
@@ -1495,18 +1681,34 @@ function wireRescheduleControls(bookings, originalQuery) {
   const confirmBtn = document.getElementById('btn-confirm-resched');
   if (confirmBtn) {
     confirmBtn.addEventListener('click', async () => {
+      const requireLast4 = needsPhoneVerification();
+      const inputLast4 = requireLast4
+        ? (document.getElementById('resched-last4-input')?.value || '').replace(/\D/g, '')
+        : state.lookupLast4;
+      if (requireLast4 && inputLast4.length !== 4) {
+        showToast('Ingresá los últimos 4 dígitos de tu WhatsApp.', 'error');
+        return;
+      }
+
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Guardando...';
       try {
         await rescheduleBooking(bk.code, {
           date: state.rescheduleDate,
           time: state.rescheduleTime,
           barberId: bk.barberId,
+          phoneLast4: inputLast4,
+          manageToken: state.lookupManageToken,
         });
+        if (inputLast4 && inputLast4.length === 4) state.lookupLast4 = inputLast4;
         state.reschedulingCode = null;
-        showToast(`Turno ${bk.code} reprogramado con éxito.`, 'success');
-        await runLookup(originalQuery);
+        showToast(`Turno ${bk.code} reprogramado.`, 'success');
+        await runLookup(originalQuery, state.lookupManageToken);
         if (state.step === 3) loadSlotsForSelectedDate();
       } catch (err) {
         showToast(err.message, 'error');
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Guardar nuevo horario';
       }
     });
   }

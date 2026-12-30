@@ -26,6 +26,7 @@ import {
   isLocalFallbackMode,
   setAdminToken,
 } from './api.js';
+import { DEFAULT_PUBLIC_SITE_URL } from './domain.mjs';
 import {
   ICONS,
   addDays,
@@ -46,7 +47,36 @@ const adminState = {
   agendaScope: 'upcoming', // today | tomorrow | upcoming | all | date
   agendaCustomDate: '',
   agendaBarberFilter: 'all',
+  cajaPeriod: 'month', // today | week | month | all
 };
+
+let reloadManualSlotsFn = null;
+
+async function runAdminAction(triggerEl, asyncFn, { loadingText = '' } = {}) {
+  const prevDisabled = triggerEl ? triggerEl.disabled : false;
+  const prevText = triggerEl && loadingText ? triggerEl.textContent : '';
+  if (triggerEl) {
+    triggerEl.disabled = true;
+    if (loadingText) triggerEl.textContent = loadingText;
+  }
+  try {
+    return await asyncFn();
+  } catch (err) {
+    if (err && err.status === 401) {
+      setAdminToken('');
+      showLoginScreen();
+      showToast('Tu sesión venció. Ingresá tu PIN nuevamente.', 'error');
+    } else {
+      showToast(err?.message || 'Ocurrió un error. Intentá de nuevo.', 'error');
+    }
+    return undefined;
+  } finally {
+    if (triggerEl && triggerEl.isConnected) {
+      triggerEl.disabled = prevDisabled;
+      if (loadingText) triggerEl.textContent = prevText;
+    }
+  }
+}
 
 // ==========================================
 // INICIALIZACIÓN & LOGIN
@@ -56,6 +86,17 @@ async function init() {
   setupNavigation();
   setupManualBookingModal();
   setupNotifyPreviewModal();
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    ['modal-manual-booking', 'modal-notify-preview'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && el.classList.contains('is-open')) {
+        el.classList.remove('is-open');
+        el.setAttribute('aria-hidden', 'true');
+      }
+    });
+  });
 
   if (getAdminToken()) {
     try {
@@ -71,6 +112,8 @@ async function init() {
 function showLoginScreen() {
   document.getElementById('admin-login-screen').style.display = 'flex';
   document.getElementById('admin-app').style.display = 'none';
+  const hint = document.getElementById('admin-login-hint');
+  if (hint) hint.style.display = isLocalFallbackMode() ? 'block' : 'none';
   document.getElementById('admin-pin-input').focus();
 }
 
@@ -101,6 +144,8 @@ function setupLoginForm() {
       await loadAndShowDashboard();
       showToast('Bienvenido al panel de Dual Barber.', 'success');
     } catch (err) {
+      const hint = document.getElementById('admin-login-hint');
+      if (hint) hint.style.display = isLocalFallbackMode() ? 'block' : 'none';
       showToast(err.message || 'PIN incorrecto.', 'error');
     } finally {
       btn.disabled = false;
@@ -126,8 +171,18 @@ function setupNavigation() {
 }
 
 async function refreshState() {
-  adminState.data = await getAdminState();
-  renderCurrentTab();
+  try {
+    adminState.data = await getAdminState();
+    renderCurrentTab();
+  } catch (err) {
+    if (err && err.status === 401) {
+      setAdminToken('');
+      showLoginScreen();
+      showToast('Tu sesión venció. Ingresá tu PIN nuevamente.', 'error');
+    } else {
+      throw err;
+    }
+  }
 }
 
 function renderCurrentTab() {
@@ -167,7 +222,9 @@ function renderAgendaTab(container) {
   const today = getBuenosAiresNow().dateStr;
   const tomorrow = addDays(today, 1);
 
-  const todayBookings = bookings.filter((b) => b.date === today && b.status !== 'cancelled');
+  const todayBookings = bookings.filter(
+    (b) => b.date === today && b.status !== 'cancelled' && b.status !== 'no_show'
+  );
   const upcomingConfirmed = bookings.filter((b) => b.date >= today && b.status === 'confirmed');
   const todayRevenue = bookings
     .filter((b) => b.date === today && b.status === 'completed')
@@ -176,7 +233,6 @@ function renderAgendaTab(container) {
     (b) => b.date.slice(0, 7) === today.slice(0, 7) && b.status === 'completed'
   ).length;
 
-  // Filtrado de turnos visibles
   let list = [...bookings];
   if (adminState.agendaScope === 'today') {
     list = list.filter((b) => b.date === today);
@@ -265,7 +321,9 @@ function renderAgendaTab(container) {
     </div>
   `;
 
-  container.querySelector('#btn-refresh-agenda').addEventListener('click', refreshState);
+  container.querySelector('#btn-refresh-agenda').addEventListener('click', (e) => {
+    runAdminAction(e.currentTarget, refreshState, { loadingText: 'Actualizando...' });
+  });
   container.querySelector('#btn-open-manual-booking').addEventListener('click', openManualBookingModal);
 
   container.querySelectorAll('[data-scope]').forEach((btn) => {
@@ -292,100 +350,125 @@ function renderAgendaTab(container) {
     const acc = res?.loyaltyAccount;
     if (!acc) return baseMsg;
     if (acc.stamps === 0 && acc.completedCycles > 0) {
-      return `${baseMsg} · ¡Ciclo 10/10 completado! Tarjeta Dual reiniciada a 0/10.`;
+      return `${baseMsg} · Ciclo 10/10 completado. Tarjeta Dual reiniciada a 0/10.`;
     }
     return `${baseMsg} · Tarjeta Dual: ${acc.stamps}/10 sellos.`;
   };
 
-  // Acciones rápidas sobre cada turno
   container.querySelectorAll('[data-checkout-free]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.dataset.checkoutFree;
-      const res = await adminUpdateBooking(id, {
-        status: 'completed',
-        paymentMethod: 'tarjeta_dual',
-        finalAmount: 0,
-      });
-      showToast(formatLoyaltyToast(res, '10° corte GRATIS canjeado ($0)'), 'success');
-      await refreshState();
+      runAdminAction(
+        btn,
+        async () => {
+          const res = await adminUpdateBooking(id, {
+            status: 'completed',
+            paymentMethod: 'tarjeta_dual',
+            finalAmount: 0,
+          });
+          showToast(formatLoyaltyToast(res, '10° corte GRATIS canjeado ($0)'), 'success');
+          await refreshState();
+        },
+        { loadingText: 'Guardando...' }
+      );
     });
   });
 
   container.querySelectorAll('[data-checkout-cash]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.dataset.checkoutCash;
       const amount = Number(btn.dataset.amount);
-      const res = await adminUpdateBooking(id, {
-        status: 'completed',
-        paymentMethod: 'efectivo',
-        finalAmount: amount,
-      });
-      showToast(formatLoyaltyToast(res, `Cobro en efectivo registrado (${formatARS(amount)})`), 'success');
-      await refreshState();
+      runAdminAction(
+        btn,
+        async () => {
+          const res = await adminUpdateBooking(id, {
+            status: 'completed',
+            paymentMethod: 'efectivo',
+            finalAmount: amount,
+          });
+          showToast(
+            formatLoyaltyToast(res, `Cobro en efectivo registrado (${formatARS(amount)})`),
+            'success'
+          );
+          await refreshState();
+        },
+        { loadingText: 'Cobrando...' }
+      );
     });
   });
 
   container.querySelectorAll('[data-checkout-digital]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.dataset.checkoutDigital;
       const amount = Number(btn.dataset.amount);
-      const res = await adminUpdateBooking(id, {
-        status: 'completed',
-        paymentMethod: 'transferencia',
-        finalAmount: amount,
-      });
-      showToast(formatLoyaltyToast(res, `Cobro digital registrado (${formatARS(amount)})`), 'success');
-      await refreshState();
+      runAdminAction(
+        btn,
+        async () => {
+          const res = await adminUpdateBooking(id, {
+            status: 'completed',
+            paymentMethod: 'transferencia',
+            finalAmount: amount,
+          });
+          showToast(
+            formatLoyaltyToast(res, `Cobro digital registrado (${formatARS(amount)})`),
+            'success'
+          );
+          await refreshState();
+        },
+        { loadingText: 'Cobrando...' }
+      );
     });
   });
 
   container.querySelectorAll('[data-set-status]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.dataset.id;
       const status = btn.dataset.setStatus;
-      await adminUpdateBooking(id, { status });
-      showToast(`Estado actualizado a ${statusLabel(status)}.`, 'info');
-      await refreshState();
+      runAdminAction(btn, async () => {
+        await adminUpdateBooking(id, { status });
+        showToast(`Estado actualizado a ${statusLabel(status)}.`, 'info');
+        await refreshState();
+      });
     });
   });
 
   container.querySelectorAll('[data-send-reminder]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const id = btn.dataset.sendReminder;
-      btn.disabled = true;
-      btn.textContent = 'Enviando...';
-      try {
-        const res = await adminSendReminder(id);
-        const count = (res.notifications || []).length;
-        showToast(
-          count > 0
-            ? `Recordatorio enviado desde Dual Barber (${count} ${count === 1 ? 'canal' : 'canales'}).`
-            : 'No hay canales activos o faltan datos de contacto en este turno.',
-          count > 0 ? 'success' : 'info'
-        );
-        await refreshState();
-      } catch (err) {
-        showToast(err.message || 'Error enviando recordatorio.', 'error');
-        btn.disabled = false;
-        btn.textContent = 'Recordar ahora';
-      }
+      runAdminAction(
+        btn,
+        async () => {
+          const res = await adminSendReminder(id);
+          const count = (res.notifications || []).length;
+          showToast(
+            count > 0
+              ? `Recordatorio enviado desde Dual Barber (${count} ${count === 1 ? 'canal' : 'canales'}).`
+              : 'No hay canales activos o faltan datos de contacto en este turno.',
+            count > 0 ? 'success' : 'info'
+          );
+          await refreshState();
+        },
+        { loadingText: 'Enviando...' }
+      );
     });
   });
 
   container.querySelectorAll('[data-delete-bk]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       if (!confirm('¿Eliminar este turno del registro?')) return;
-      await adminDeleteBooking(btn.dataset.deleteBk);
-      showToast('Turno eliminado.', 'info');
-      await refreshState();
+      runAdminAction(btn, async () => {
+        await adminDeleteBooking(btn.dataset.deleteBk);
+        showToast('Turno eliminado.', 'info');
+        await refreshState();
+      });
     });
   });
 }
 
 function renderAgendaRow(bk, settings) {
-  const waMsg = `Hola ${bk.clientName}! Te recordamos tu turno en Dual Barber (${settings.address}) el ${formatDateShort(
+  const waMsg = `Hola ${bk.clientName}. Te recordamos tu turno en Dual Barber (${settings.address}) el ${formatDateShort(
     bk.date
-  )} a las ${bk.time} hs con ${bk.barberName} (${bk.serviceName}). ¡Te esperamos!`;
+  )} a las ${bk.time} hs con ${bk.barberName} (${bk.serviceName}). Te esperamos.`;
   const waLink = bk.clientPhone ? buildWhatsAppUrl(bk.clientPhone, waMsg) : '';
   const cashAmount = bk.cashPrice ?? calcCashPrice(bk.price, settings.cashDiscountPercent, true);
   const halfAmount = bk.effectivePrice ?? Math.round(Number(bk.price || 0) * 0.5);
@@ -486,6 +569,9 @@ function renderAgendaRow(bk, settings) {
                 Recordar ahora
               </button>
               ${checkoutButtonsHtml}
+              <button type="button" class="btn btn--outline-light btn--sm" data-id="${esc(
+                bk.id
+              )}" data-set-status="no_show">Ausente</button>
               <button type="button" class="btn btn--danger btn--sm" data-id="${esc(
                 bk.id
               )}" data-set-status="cancelled">Cancelar</button>
@@ -515,7 +601,7 @@ function renderNotificationsTab(container) {
     sendConfirmation: true,
     sendReminder: true,
     reminderHoursBefore: 2,
-    publicSiteUrl: 'https://diegongonzalez.github.io/Dual-barber',
+    publicSiteUrl: DEFAULT_PUBLIC_SITE_URL,
   };
 
   const eventLabel = (ev) => {
@@ -605,7 +691,7 @@ function renderNotificationsTab(container) {
         <div class="form-field">
           <label class="form-label">URL pública del sitio (para botón Reprogramar)</label>
           <input class="form-input" name="publicSiteUrl" value="${esc(
-            ntf.publicSiteUrl || 'https://diegongonzalez.github.io/Dual-barber'
+            ntf.publicSiteUrl || DEFAULT_PUBLIC_SITE_URL
           )}" />
         </div>
         <div class="form-field form-field--full" style="display: flex; flex-wrap: wrap; gap: 1.3rem; flex-direction: row; padding-top: 0.35rem; font-size: 0.86rem">
@@ -671,33 +757,44 @@ function renderNotificationsTab(container) {
     </div>
   `;
 
-  container.querySelector('#notifications-config-form').addEventListener('submit', async (e) => {
+  container.querySelector('#notifications-config-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const form = e.target;
-    const fd = new FormData(form);
-    await adminUpdateSettings({
-      notifications: {
-        emailEnabled: form.querySelector('[name="emailEnabled"]').checked,
-        whatsappEnabled: form.querySelector('[name="whatsappEnabled"]').checked,
-        sendConfirmation: form.querySelector('[name="sendConfirmation"]').checked,
-        sendReminder: form.querySelector('[name="sendReminder"]').checked,
-        reminderHoursBefore: Number(fd.get('reminderHoursBefore') || 2),
-        publicSiteUrl: String(fd.get('publicSiteUrl') || '').trim(),
-      },
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      await adminUpdateSettings({
+        notifications: {
+          emailEnabled: form.querySelector('[name="emailEnabled"]').checked,
+          whatsappEnabled: form.querySelector('[name="whatsappEnabled"]').checked,
+          sendConfirmation: form.querySelector('[name="sendConfirmation"]').checked,
+          sendReminder: form.querySelector('[name="sendReminder"]').checked,
+          reminderHoursBefore: Number(fd.get('reminderHoursBefore') || 2),
+          publicSiteUrl: String(fd.get('publicSiteUrl') || '').trim(),
+        },
+      });
+      showToast('Reglas de notificaciones actualizadas.', 'success');
+      await refreshState();
     });
-    showToast('Reglas de notificaciones actualizadas.', 'success');
-    await refreshState();
   });
 
-  container.querySelector('#btn-run-reminder-sweep').addEventListener('click', async () => {
-    const res = await adminRunReminderSweep();
-    showToast(
-      res.sentBookings > 0
-        ? `Se dispararon recordatorios automáticos para ${res.sentBookings} turno(s) próximos.`
-        : `Revisados ${res.checked} turnos confirmados: ninguno está dentro de la ventana de ${ntf.reminderHoursBefore || 2} hs sin recordar.`,
-      res.sentBookings > 0 ? 'success' : 'info'
+  container.querySelector('#btn-run-reminder-sweep').addEventListener('click', (e) => {
+    runAdminAction(
+      e.currentTarget,
+      async () => {
+        const res = await adminRunReminderSweep();
+        showToast(
+          res.sentBookings > 0
+            ? `Se dispararon recordatorios automáticos para ${res.sentBookings} turno(s) próximos.`
+            : `Revisados ${res.checked} turnos confirmados: ninguno está dentro de la ventana de ${
+                ntf.reminderHoursBefore || 2
+              } hs sin recordar.`,
+          res.sentBookings > 0 ? 'success' : 'info'
+        );
+        await refreshState();
+      },
+      { loadingText: 'Revisando...' }
     );
-    await refreshState();
   });
 
   container.querySelectorAll('[data-preview-ntf]').forEach((btn) => {
@@ -712,8 +809,19 @@ function renderNotificationsTab(container) {
 // TAB 2: CAJA Y MÉTRICAS
 // ==========================================
 function renderCajaTab(container) {
-  const { bookings, barbers } = adminState.data;
-  const completed = bookings.filter((b) => b.status === 'completed');
+  const { bookings, barbers, settings } = adminState.data;
+  const today = getBuenosAiresNow().dateStr;
+  const weekStart = addDays(today, -6);
+  const monthPrefix = today.slice(0, 7);
+  const discount = Number(settings?.cashDiscountPercent || 10);
+
+  const completed = bookings.filter((b) => {
+    if (b.status !== 'completed') return false;
+    if (adminState.cajaPeriod === 'today') return b.date === today;
+    if (adminState.cajaPeriod === 'week') return b.date >= weekStart && b.date <= today;
+    if (adminState.cajaPeriod === 'month') return String(b.date || '').slice(0, 7) === monthPrefix;
+    return true;
+  });
 
   const totalRev = completed.reduce((s, b) => s + Number(b.finalAmount ?? b.price), 0);
   const cashRev = completed
@@ -735,11 +843,31 @@ function renderCajaTab(container) {
     byServiceMap[bk.serviceName].rev += Number(bk.finalAmount ?? bk.price);
   }
 
+  const periodLabels = {
+    today: 'Hoy',
+    week: 'Últimos 7 días',
+    month: 'Este mes',
+    all: 'Todo el historial',
+  };
+
   container.innerHTML = `
     <div class="admin-topbar">
       <div>
         <h1>Caja y métricas</h1>
-        <p class="admin-topbar__sub">Control directo de facturación por medio de pago y profesional.</p>
+        <p class="admin-topbar__sub">Control directo de facturación por medio de pago y profesional (${esc(
+          periodLabels[adminState.cajaPeriod] || 'Este mes'
+        )}).</p>
+      </div>
+      <div class="filter-group">
+        ${Object.entries(periodLabels)
+          .map(
+            ([key, label]) => `
+            <button type="button" class="pill-btn ${
+              adminState.cajaPeriod === key ? 'is-active' : ''
+            }" data-caja-period="${key}">${label}</button>
+          `
+          )
+          .join('')}
       </div>
     </div>
 
@@ -750,7 +878,7 @@ function renderCajaTab(container) {
         <div class="kpi-card__note">${completed.length} servicios cobrados</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-card__label">Efectivo (10% OFF)</div>
+        <div class="kpi-card__label">Efectivo (${discount}% OFF)</div>
         <div class="kpi-card__value tabular-nums">${formatARS(cashRev)}</div>
         <div class="kpi-card__note">Caja física en local</div>
       </div>
@@ -801,7 +929,7 @@ function renderCajaTab(container) {
             <tbody>
               ${
                 Object.keys(byServiceMap).length === 0
-                  ? `<tr><td colspan="3">Todavía no hay cobros registrados.</td></tr>`
+                  ? `<tr><td colspan="3">Todavía no hay cobros en este período.</td></tr>`
                   : Object.entries(byServiceMap)
                       .map(
                         ([name, info]) => `
@@ -820,6 +948,13 @@ function renderCajaTab(container) {
       </div>
     </div>
   `;
+
+  container.querySelectorAll('[data-caja-period]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      adminState.cajaPeriod = btn.dataset.cajaPeriod;
+      renderCajaTab(container);
+    });
+  });
 }
 
 // ==========================================
@@ -938,47 +1073,56 @@ function renderServicesTab(container) {
   `;
 
   container.querySelectorAll('.service-edit-form').forEach((form) => {
-    form.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
       const id = form.dataset.srvId;
-      const fd = new FormData(form);
-      await adminUpdateService(id, {
-        name: fd.get('name'),
-        price: Number(fd.get('price')),
-        durationMinutes: Number(fd.get('durationMinutes')),
-        badge: fd.get('badge'),
-        description: fd.get('description'),
-        cashDiscountEligible: form.querySelector('[name="cashDiscountEligible"]').checked,
-        loyaltyEligible: form.querySelector('[name="loyaltyEligible"]').checked,
-        active: form.querySelector('[name="active"]').checked,
+      const submitBtn = form.querySelector('button[type="submit"]');
+      runAdminAction(submitBtn, async () => {
+        const fd = new FormData(form);
+        await adminUpdateService(id, {
+          name: fd.get('name'),
+          price: Number(fd.get('price')),
+          durationMinutes: Number(fd.get('durationMinutes')),
+          badge: fd.get('badge'),
+          description: fd.get('description'),
+          cashDiscountEligible: form.querySelector('[name="cashDiscountEligible"]').checked,
+          loyaltyEligible: form.querySelector('[name="loyaltyEligible"]').checked,
+          active: form.querySelector('[name="active"]').checked,
+        });
+        showToast('Servicio y precio actualizados en la web.', 'success');
+        await refreshState();
       });
-      showToast('Servicio y precio actualizados en la web.', 'success');
-      await refreshState();
     });
   });
 
   container.querySelectorAll('[data-del-srv]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       if (!confirm('¿Seguro que querés eliminar este servicio?')) return;
-      await adminDeleteService(btn.dataset.delSrv);
-      showToast('Servicio eliminado.', 'info');
-      await refreshState();
+      runAdminAction(btn, async () => {
+        await adminDeleteService(btn.dataset.delSrv);
+        showToast('Servicio eliminado.', 'info');
+        await refreshState();
+      });
     });
   });
 
-  container.querySelector('#new-service-form').addEventListener('submit', async (e) => {
+  container.querySelector('#new-service-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    await adminCreateService({
-      name: fd.get('name'),
-      price: Number(fd.get('price')),
-      durationMinutes: Number(fd.get('durationMinutes')),
-      description: fd.get('description'),
-      cashDiscountEligible: true,
-      loyaltyEligible: e.target.querySelector('[name="loyaltyEligible"]').checked,
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      await adminCreateService({
+        name: fd.get('name'),
+        price: Number(fd.get('price')),
+        durationMinutes: Number(fd.get('durationMinutes')),
+        description: fd.get('description'),
+        cashDiscountEligible: true,
+        loyaltyEligible: form.querySelector('[name="loyaltyEligible"]').checked,
+      });
+      showToast('Nuevo servicio agregado.', 'success');
+      await refreshState();
     });
-    showToast('Nuevo servicio agregado.', 'success');
-    await refreshState();
   });
 }
 
@@ -1154,30 +1298,35 @@ function renderTeamAndBlocksTab(container) {
   `;
 
   container.querySelectorAll('.barber-edit-form').forEach((form) => {
-    form.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
       const id = form.dataset.barberId;
-      const fd = new FormData(form);
-      const workDays = [...form.querySelectorAll('[name="workDays"]:checked')].map((c) => Number(c.value));
-      await adminUpdateBarber(id, {
-        name: fd.get('name'),
-        nickname: fd.get('nickname'),
-        startTime: fd.get('startTime'),
-        endTime: fd.get('endTime'),
-        specialty: fd.get('specialty'),
-        photo: fd.get('photo'),
-        workDays,
-        active: form.querySelector('[name="active"]').checked,
+      const submitBtn = form.querySelector('button[type="submit"]');
+      runAdminAction(submitBtn, async () => {
+        const fd = new FormData(form);
+        const workDays = [...form.querySelectorAll('[name="workDays"]:checked')].map((c) => Number(c.value));
+        await adminUpdateBarber(id, {
+          name: fd.get('name'),
+          nickname: fd.get('nickname'),
+          startTime: fd.get('startTime'),
+          endTime: fd.get('endTime'),
+          specialty: fd.get('specialty'),
+          photo: fd.get('photo'),
+          workDays,
+          active: form.querySelector('[name="active"]').checked,
+        });
+        showToast('Perfil del barbero actualizado.', 'success');
+        await refreshState();
       });
-      showToast('Perfil del barbero actualizado.', 'success');
-      await refreshState();
     });
   });
 
-  container.querySelector('#new-block-form').addEventListener('submit', async (e) => {
+  container.querySelector('#new-block-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
       await adminCreateBlock({
         barberId: fd.get('barberId'),
         date: fd.get('date'),
@@ -1187,29 +1336,33 @@ function renderTeamAndBlocksTab(container) {
       });
       showToast('Bloqueo aplicado a la agenda.', 'success');
       await refreshState();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
 
   container.querySelectorAll('[data-del-block]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await adminDeleteBlock(btn.dataset.delBlock);
-      showToast('Bloqueo eliminado.', 'info');
-      await refreshState();
+    btn.addEventListener('click', () => {
+      runAdminAction(btn, async () => {
+        await adminDeleteBlock(btn.dataset.delBlock);
+        showToast('Bloqueo eliminado.', 'info');
+        await refreshState();
+      });
     });
   });
 
-  container.querySelector('#new-barber-form').addEventListener('submit', async (e) => {
+  container.querySelector('#new-barber-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    await adminCreateBarber({
-      name: fd.get('name'),
-      specialty: fd.get('specialty'),
-      workDays: [2, 3, 4, 5, 6],
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      await adminCreateBarber({
+        name: fd.get('name'),
+        specialty: fd.get('specialty'),
+        workDays: [2, 3, 4, 5, 6],
+      });
+      showToast('Nuevo profesional agregado.', 'success');
+      await refreshState();
     });
-    showToast('Nuevo profesional agregado.', 'success');
-    await refreshState();
   });
 }
 
@@ -1262,7 +1415,7 @@ function renderClientsTab(container) {
     if (!c.name || c.name === 'Cliente Dual') c.name = bk.clientName;
     if (!c.phone && bk.clientPhone) c.phone = bk.clientPhone;
     if (!c.email && bk.clientEmail) c.email = bk.clientEmail;
-    if (bk.status !== 'cancelled') c.visits++;
+    if (bk.status !== 'cancelled' && bk.status !== 'no_show') c.visits++;
     if (bk.status === 'completed') c.spent += Number(bk.finalAmount ?? bk.price);
     if (!c.lastDate || bk.date >= c.lastDate) {
       c.lastDate = bk.date;
@@ -1347,7 +1500,7 @@ function renderClientsTab(container) {
                 const waUrl = hasPhone
                   ? buildWhatsAppUrl(
                       c.phone,
-                      `Hola ${c.name}! Te escribimos desde Dual Barber. Tenés ${c.stamps}/10 sellos en tu Tarjeta Dual. ¡Cuando quieras te esperamos!`
+                      `Hola ${c.name}. Te escribimos desde Dual Barber. Tenés ${c.stamps}/10 sellos en tu Tarjeta Dual. Cuando quieras te esperamos.`
                     )
                   : '';
                 return `
@@ -1400,10 +1553,12 @@ function renderClientsTab(container) {
     </div>
   `;
 
-  container.querySelector('#loyalty-migrate-form').addEventListener('submit', async (e) => {
+  container.querySelector('#loyalty-migrate-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
       const res = await adminAdjustLoyalty({
         clientName: fd.get('clientName'),
         phone: fd.get('phone'),
@@ -1412,17 +1567,15 @@ function renderClientsTab(container) {
       const acc = res.account;
       showToast(`Tarjeta Dual guardada: ${acc.clientName} ahora tiene ${acc.stamps}/10 sellos.`, 'success');
       await refreshState();
-    } catch (err) {
-      showToast(err.message || 'No pudimos guardar los sellos. Verificá el WhatsApp.', 'error');
-    }
+    });
   });
 
   container.querySelectorAll('[data-loyalty-delta]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const phone = btn.dataset.loyaltyPhone;
       const clientName = btn.dataset.loyaltyName;
       const delta = Number(btn.dataset.loyaltyDelta);
-      try {
+      runAdminAction(btn, async () => {
         const res = await adminAdjustLoyalty({ phone, clientName, delta });
         const acc = res.account;
         const msg =
@@ -1431,9 +1584,7 @@ function renderClientsTab(container) {
             : `${acc.clientName}: Tarjeta Dual actualizada a ${acc.stamps}/10 sellos.`;
         showToast(msg, 'success');
         await refreshState();
-      } catch (err) {
-        showToast(err.message || 'No pudimos actualizar los sellos.', 'error');
-      }
+      });
     });
   });
 }
@@ -1460,12 +1611,18 @@ function renderConfigTab(container) {
           <label class="form-label">Descuento en efectivo (%)</label>
           <input class="form-input tabular-nums" type="number" name="cashDiscountPercent" value="${esc(
             settings.cashDiscountPercent
-          )}" min="0" max="50" />
+          )}" min="0" max="80" />
         </div>
         <div class="form-field">
-          <label class="form-label">Anticipación mínima (minutos)</label>
+          <label class="form-label">Anticipación mínima para reservar (min)</label>
           <input class="form-input tabular-nums" type="number" name="minNoticeMinutes" value="${esc(
             settings.minNoticeMinutes
+          )}" min="0" step="15" />
+        </div>
+        <div class="form-field">
+          <label class="form-label">Anticipación mínima para cancelar/cambiar (min)</label>
+          <input class="form-input tabular-nums" type="number" name="cancelNoticeMinutes" value="${esc(
+            settings.cancelNoticeMinutes ?? settings.minNoticeMinutes
           )}" min="0" step="15" />
         </div>
         <div class="form-field">
@@ -1485,11 +1642,11 @@ function renderConfigTab(container) {
           <label class="form-label">Máximo de modificaciones por cliente</label>
           <input class="form-input tabular-nums" type="number" name="maxModifications" value="${esc(
             settings.maxModifications
-          )}" min="1" max="10" />
+          )}" min="1" max="20" />
         </div>
         <div class="form-field">
           <label class="form-label">Cambiar PIN de acceso (dejar vacío para mantener)</label>
-          <input class="form-input" type="password" name="newAdminPin" placeholder="Nuevo PIN (mín. 4 dígitos)" minlength="4" />
+          <input class="form-input" type="password" name="newAdminPin" placeholder="Nuevo PIN (mín. 4 dígitos)" minlength="4" maxlength="16" />
         </div>
         <div class="form-field">
           <label class="form-label">WhatsApp principal (con 549...)</label>
@@ -1500,8 +1657,12 @@ function renderConfigTab(container) {
           <input class="form-input" name="whatsappPrimaryDisplay" value="${esc(settings.whatsappPrimaryDisplay)}" />
         </div>
         <div class="form-field form-field--full">
-          <label class="form-label">Descripción de presentación</label>
+          <label class="form-label">Texto de portada (Hero)</label>
           <textarea class="form-input" rows="2" name="aboutText">${esc(settings.aboutText)}</textarea>
+        </div>
+        <div class="form-field form-field--full">
+          <label class="form-label">Texto de sección Equipo</label>
+          <textarea class="form-input" rows="2" name="teamText">${esc(settings.teamText || '')}</textarea>
         </div>
       </div>
 
@@ -1596,8 +1757,9 @@ function renderConfigTab(container) {
             (r) => `
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.8rem; background: var(--bg-surface); border: 1px solid var(--border-dark); border-radius: var(--radius-xs)">
             <div>
-              <strong>${esc(r.author)}</strong> · <span style="color: var(--accent)">${'★'.repeat(
-              r.rating || 5
+              <strong>${esc(r.author)}</strong> · <span style="color: var(--accent)">${ICONS.starsRow(
+              Math.round(r.rating || 5),
+              13
             )}</span>
               <div style="font-size: 0.83rem; color: var(--ink-light-secondary); margin-top: 0.2rem">“${esc(
                 r.text
@@ -1632,95 +1794,134 @@ function renderConfigTab(container) {
     </div>
   `;
 
-  container.querySelector('#settings-main-form').addEventListener('submit', async (e) => {
+  container.querySelector('#settings-main-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    const hours = { ...settings.hours };
-    container.querySelectorAll('.hours-editor-row').forEach((row) => {
-      const dow = row.dataset.dow;
-      hours[dow] = {
-        ...hours[dow],
-        open: row.querySelector('.hr-open').checked,
-        start: row.querySelector('.hr-start').value,
-        end: row.querySelector('.hr-end').value,
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      const hours = { ...settings.hours };
+      container.querySelectorAll('.hours-editor-row').forEach((row) => {
+        const dow = row.dataset.dow;
+        hours[dow] = {
+          ...hours[dow],
+          open: row.querySelector('.hr-open').checked,
+          start: row.querySelector('.hr-start').value,
+          end: row.querySelector('.hr-end').value,
+        };
+      });
+
+      const patch = {
+        cashDiscountPercent: Number(fd.get('cashDiscountPercent')),
+        minNoticeMinutes: Number(fd.get('minNoticeMinutes')),
+        cancelNoticeMinutes: Number(fd.get('cancelNoticeMinutes')),
+        slotIntervalMinutes: Number(fd.get('slotIntervalMinutes') || 30),
+        maxModifications: Number(fd.get('maxModifications')),
+        whatsappPrimary: fd.get('whatsappPrimary'),
+        whatsappPrimaryDisplay: fd.get('whatsappPrimaryDisplay'),
+        aboutText: fd.get('aboutText'),
+        teamText: fd.get('teamText'),
+        hours,
       };
-    });
+      const newPin = String(fd.get('newAdminPin') || '').trim();
+      if (newPin.length >= 4) patch.newAdminPin = newPin;
 
-    const patch = {
-      cashDiscountPercent: Number(fd.get('cashDiscountPercent')),
-      minNoticeMinutes: Number(fd.get('minNoticeMinutes')),
-      cancelNoticeMinutes: Number(fd.get('minNoticeMinutes')),
-      slotIntervalMinutes: Number(fd.get('slotIntervalMinutes') || 30),
-      maxModifications: Number(fd.get('maxModifications')),
-      whatsappPrimary: fd.get('whatsappPrimary'),
-      whatsappPrimaryDisplay: fd.get('whatsappPrimaryDisplay'),
-      aboutText: fd.get('aboutText'),
-      hours,
-    };
-    const newPin = String(fd.get('newAdminPin') || '').trim();
-    if (newPin.length >= 4) patch.newAdminPin = newPin;
-
-    await adminUpdateSettings(patch);
-    showToast('Configuración guardada.', 'success');
-    await refreshState();
-  });
-
-  container.querySelector('#google-config-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await adminUpdateSettings({
-      googleRating: Number(fd.get('googleRating')),
-      googleReviewCount: Number(fd.get('googleReviewCount')),
-      googleMapsUrl: fd.get('googleMapsUrl'),
-      googlePlaceId: fd.get('googlePlaceId'),
-    });
-    showToast('Datos de Google Maps actualizados en la web.', 'success');
-    await refreshState();
-  });
-
-  container.querySelector('#btn-sync-google').addEventListener('click', async () => {
-    try {
-      const res = await adminSyncGoogleReviews();
-      showToast(`Google Maps sincronizado: ${res.rating} ★ (${res.reviewCount} reseñas).`, 'success');
+      await adminUpdateSettings(patch);
+      if (newPin.length >= 4 && !isLocalFallbackMode()) {
+        setAdminToken('');
+        showLoginScreen();
+        showToast('PIN actualizado. Ingresá nuevamente con tu nuevo PIN.', 'success');
+        return;
+      }
+      showToast('Configuración guardada.', 'success');
       await refreshState();
-    } catch (err) {
-      showToast(err.message, 'info');
-    }
+    });
   });
 
-  container.querySelector('#new-review-form').addEventListener('submit', async (e) => {
+  container.querySelector('#google-config-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    await adminCreateReview({
-      author: fd.get('author'),
-      service: fd.get('service') || 'Cliente Google',
-      text: fd.get('text'),
-      rating: 5,
-      source: 'Google Maps',
-      featured: true,
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      await adminUpdateSettings({
+        googleRating: Number(fd.get('googleRating')),
+        googleReviewCount: Number(fd.get('googleReviewCount')),
+        googleMapsUrl: fd.get('googleMapsUrl'),
+        googlePlaceId: fd.get('googlePlaceId'),
+      });
+      showToast('Datos de Google Maps actualizados en la web.', 'success');
+      await refreshState();
     });
-    showToast('Reseña agregada y publicada.', 'success');
-    await refreshState();
+  });
+
+  container.querySelector('#btn-sync-google').addEventListener('click', (e) => {
+    runAdminAction(
+      e.currentTarget,
+      async () => {
+        const res = await adminSyncGoogleReviews();
+        showToast(`Google Maps sincronizado: ${res.rating} (${res.reviewCount} reseñas).`, 'success');
+        await refreshState();
+      },
+      { loadingText: 'Sincronizando...' }
+    );
+  });
+
+  container.querySelector('#new-review-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    runAdminAction(submitBtn, async () => {
+      const fd = new FormData(form);
+      await adminCreateReview({
+        author: fd.get('author'),
+        service: fd.get('service') || 'Cliente Google',
+        text: fd.get('text'),
+        rating: 5,
+        source: 'Google Maps',
+        featured: true,
+      });
+      showToast('Reseña agregada y publicada.', 'success');
+      await refreshState();
+    });
   });
 
   container.querySelectorAll('[data-toggle-rev]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const next = btn.dataset.featured !== '1';
-      await adminUpdateReview(btn.dataset.toggleRev, { featured: next });
-      await refreshState();
+      runAdminAction(btn, async () => {
+        await adminUpdateReview(btn.dataset.toggleRev, { featured: next });
+        await refreshState();
+      });
     });
   });
 
   container.querySelectorAll('[data-del-rev]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await adminDeleteReview(btn.dataset.delRev);
-      showToast('Reseña eliminada.', 'info');
-      await refreshState();
+    btn.addEventListener('click', () => {
+      runAdminAction(btn, async () => {
+        await adminDeleteReview(btn.dataset.delRev);
+        showToast('Reseña eliminada.', 'info');
+        await refreshState();
+      });
     });
   });
 
   container.querySelector('#btn-export-json').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(adminState.data, null, 2)], { type: 'application/json' });
+    const d = adminState.data;
+    const cleanSettings = { ...(d.settings || {}) };
+    delete cleanSettings.adminPin;
+    const backup = {
+      version: d.version || 6,
+      settings: cleanSettings,
+      services: d.services || [],
+      barbers: d.barbers || [],
+      reviews: d.reviews || [],
+      blocks: d.blocks || [],
+      bookings: d.bookings || [],
+      loyaltyAccounts: d.loyaltyAccounts || [],
+      notifications: d.notifications || [],
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1732,21 +1933,22 @@ function renderConfigTab(container) {
   container.querySelector('#input-import-json').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    try {
+    await runAdminAction(null, async () => {
       const parsed = JSON.parse(await file.text());
       await adminImportBackup(parsed);
-      showToast('Respaldo importado con éxito.', 'success');
+      showToast('Respaldo importado.', 'success');
       await refreshState();
-    } catch (err) {
-      showToast(err.message || 'No se pudo importar el JSON.', 'error');
-    }
+    });
+    e.target.value = '';
   });
 
-  container.querySelector('#btn-reset-demo').addEventListener('click', async () => {
+  container.querySelector('#btn-reset-demo').addEventListener('click', (e) => {
     if (!confirm('¿Restaurar todos los datos de demostración de Dual Barber?')) return;
-    await adminResetDemo();
-    showToast('Datos demo restaurados.', 'success');
-    await refreshState();
+    runAdminAction(e.currentTarget, async () => {
+      await adminResetDemo();
+      showToast('Datos demo restaurados.', 'success');
+      await refreshState();
+    });
   });
 }
 
@@ -1793,34 +1995,38 @@ function setupManualBookingModal() {
     document.getElementById(id).addEventListener('change', reloadManualSlots);
   });
 
-  document.getElementById('manual-booking-form').addEventListener('submit', async (e) => {
+  document.getElementById('manual-booking-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    const form = e.target;
     const time = document.getElementById('mb-time').value;
     if (!time) {
       showToast('Elegí una fecha con horarios disponibles.', 'error');
       return;
     }
-    try {
-      await adminCreateBooking({
-        serviceId: document.getElementById('mb-service').value,
-        barberId: document.getElementById('mb-barber').value,
-        date: document.getElementById('mb-date').value,
-        time,
-        clientName: document.getElementById('mb-name').value,
-        clientPhone: document.getElementById('mb-phone').value,
-        clientEmail: document.getElementById('mb-email').value,
-        notes: document.getElementById('mb-notes').value,
-      });
-      close();
-      e.target.reset();
-      showToast('Turno manual agendado correctamente.', 'success');
-      await refreshState();
-    } catch (err) {
-      showToast(err.message || 'No se pudo agendar.', 'error');
-    }
+    const submitBtn = document.getElementById('btn-save-manual');
+    runAdminAction(
+      submitBtn,
+      async () => {
+        await adminCreateBooking({
+          serviceId: document.getElementById('mb-service').value,
+          barberId: document.getElementById('mb-barber').value,
+          date: document.getElementById('mb-date').value,
+          time,
+          clientName: document.getElementById('mb-name').value,
+          clientPhone: document.getElementById('mb-phone').value,
+          clientEmail: document.getElementById('mb-email').value,
+          notes: document.getElementById('mb-notes').value,
+        });
+        close();
+        form.reset();
+        showToast('Turno manual agendado.', 'success');
+        await refreshState();
+      },
+      { loadingText: 'Guardando...' }
+    );
   });
 
-  window.__reloadManualSlots = reloadManualSlots;
+  reloadManualSlotsFn = reloadManualSlots;
 }
 
 function openManualBookingModal() {
@@ -1843,7 +2049,7 @@ function openManualBookingModal() {
   const backdrop = document.getElementById('modal-manual-booking');
   backdrop.classList.add('is-open');
   backdrop.setAttribute('aria-hidden', 'false');
-  window.__reloadManualSlots();
+  if (reloadManualSlotsFn) reloadManualSlotsFn();
 }
 
 function setupNotifyPreviewModal() {
